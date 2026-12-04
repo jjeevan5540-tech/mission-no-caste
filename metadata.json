@@ -1,0 +1,6 @@
+{
+  "name": "Mission No Caste",
+  "description": "Clean real-time dashboard showcasing posts, videos, community interactions, and the Mission No Caste movement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

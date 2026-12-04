@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "1085863264061",
+    "firebase_url": "https://anticaste-webapp-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "anticaste-webapp",
+    "storage_bucket": "anticaste-webapp.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1085863264061:android:193ae5dfb0c1bc5fe78f54",
+        "android_client_info": {
+          "package_name": "com.vervenest.MNC"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAQ_-d4WBoeEFSIwWEcqeJrDYvxO_3oQM4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
