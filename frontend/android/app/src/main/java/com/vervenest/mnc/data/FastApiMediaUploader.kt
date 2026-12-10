@@ -1,0 +1,245 @@
+package com.vervenest.mnc.data
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+
+/**
+ * MediaUploader implementation backed by the Python FastAPI backend.
+ * Uploads images, posters, and videos to independent storage endpoints
+ * (/api/images/upload, /api/posters/upload, /api/videos/upload).
+ */
+class FastApiMediaUploader(
+    private val context: Context,
+    private val apiConfig: MariaDbApiConfig,
+    private val httpClient: OkHttpClient = defaultHttpClient()
+) : MediaUploader {
+
+    private val baseUrl: String
+        get() = apiConfig.normalizedBaseUrl
+
+    override suspend fun uploadImage(
+        localUriString: String,
+        onProgress: (Float) -> Unit
+    ): Result<String> = uploadMedia(
+        localUriString = localUriString,
+        endpointPath = "/api/images/upload",
+        filePrefix = "image",
+        defaultExt = "jpg",
+        mimeType = "image/jpeg",
+        onProgress = onProgress
+    )
+
+    override suspend fun uploadPoster(
+        localUriString: String,
+        onProgress: (Float) -> Unit
+    ): Result<String> = uploadMedia(
+        localUriString = localUriString,
+        endpointPath = "/api/posters/upload",
+        filePrefix = "poster",
+        defaultExt = "jpg",
+        mimeType = "image/jpeg",
+        onProgress = onProgress
+    )
+
+    override suspend fun uploadVideo(
+        localUriString: String,
+        onProgress: (Float) -> Unit
+    ): Result<String> = uploadMedia(
+        localUriString = localUriString,
+        endpointPath = "/api/videos/upload",
+        filePrefix = "video",
+        defaultExt = "mp4",
+        mimeType = "video/mp4",
+        onProgress = onProgress
+    )
+
+    private suspend fun uploadMedia(
+        localUriString: String,
+        endpointPath: String,
+        filePrefix: String,
+        defaultExt: String,
+        mimeType: String,
+        onProgress: (Float) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val trimmed = localUriString.trim()
+        if (trimmed.isBlank() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return@withContext Result.success(trimmed)
+        }
+
+        var tempFile: File? = null
+        try {
+            val sourceUri = MediaUploadUtils.resolveUri(trimmed)
+            if (filePrefix == "video") {
+                val valErr = MediaUploadUtils.validateVideoLimits(context, sourceUri)
+                if (valErr != null) {
+                    return@withContext Result.failure(IllegalArgumentException(valErr))
+                }
+            }
+
+            tempFile = if (filePrefix == "video") {
+                copyUriToTempVideo(context, sourceUri)
+            } else {
+                val compressedBytes = MediaUploadUtils.compressImageToJpeg(context, sourceUri)
+                val tempImageFile = File(context.cacheDir, "upload_image_${UUID.randomUUID()}.jpg")
+                FileOutputStream(tempImageFile).use { it.write(compressedBytes) }
+                tempImageFile
+            }
+
+            val fileToUpload = tempFile
+            if (fileToUpload == null || fileToUpload.length() <= 0L) {
+                return@withContext Result.failure(IllegalArgumentException("Selected media file could not be read."))
+            }
+
+            val uploadUrl = "$baseUrl$endpointPath"
+            val uploadFileName = "${filePrefix}_${UUID.randomUUID()}.$defaultExt"
+
+            val minProgress = 0.05f
+            onProgress(minProgress)
+
+            val fileBody = MediaUploadUtils.CountingFileRequestBody(
+                file = fileToUpload,
+                contentType = mimeType.toMediaType()
+            ) { bytesWritten, totalBytes ->
+                if (totalBytes > 0L) {
+                    val fraction = (minProgress + (bytesWritten.toFloat() / totalBytes.toFloat()) * 0.90f)
+                        .coerceIn(minProgress, 0.95f)
+                    onProgress(fraction)
+                }
+            }
+
+            val multipartBuilder = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", uploadFileName, fileBody)
+
+            val requestBuilder = Request.Builder()
+                .url(uploadUrl)
+                .header("Accept", "application/json")
+
+            if (apiConfig.hasApiKey) {
+                requestBuilder.header("Authorization", "Bearer ${apiConfig.apiKey.trim()}")
+            }
+
+            requestBuilder.post(multipartBuilder.build())
+
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errorDetail = extractApiError(response.code, bodyStr)
+                    Log.w(TAG, "FastAPI upload failed: $errorDetail")
+                    return@withContext Result.failure(IllegalStateException(errorDetail))
+                }
+
+                val json = JSONObject(bodyStr)
+                val rawMediaUrl = json.optString("media_url", "").ifBlank {
+                    json.optString("mediaUrl", "")
+                }
+
+                if (rawMediaUrl.isBlank()) {
+                    Log.w(TAG, "FastAPI upload response missing media_url: $bodyStr")
+                    return@withContext Result.failure(IllegalStateException("Response missing media URL."))
+                }
+
+                val resolvedMediaUrl = resolveAbsoluteMediaUrl(rawMediaUrl)
+                onProgress(1f)
+                Result.success(resolvedMediaUrl)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "FastAPI upload failed", e)
+            Result.failure(e)
+        } finally {
+            try {
+                tempFile?.delete()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun resolveAbsoluteMediaUrl(rawUrl: String): String {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return ""
+        val activeBase = apiConfig.normalizedBaseUrl
+        return when {
+            clean.startsWith("http://127.0.0.1:8000") ||
+            clean.startsWith("http://10.0.2.2:8000") ||
+            clean.startsWith("http://localhost:8000") -> {
+                val path = clean.substringAfter(":8000")
+                "$activeBase$path"
+            }
+            clean.startsWith("/") -> "$activeBase$clean"
+            else -> clean
+        }
+    }
+
+    private fun extractApiError(code: Int, body: String): String {
+        return try {
+            val trimmed = body.trim()
+            if (trimmed.isBlank()) return "HTTP $code"
+            val json = JSONObject(trimmed)
+            val detailObj = json.opt("detail")
+            val detailStr = when (detailObj) {
+                is org.json.JSONArray -> {
+                    val messages = mutableListOf<String>()
+                    for (i in 0 until detailObj.length()) {
+                        val item = detailObj.optJSONObject(i)
+                        val msg = item?.optString("msg") ?: item?.toString() ?: ""
+                        val loc = item?.optJSONArray("loc")?.let { locArr ->
+                            (0 until locArr.length()).map { locArr.optString(it) }.joinToString(".")
+                        } ?: ""
+                        if (msg.isNotBlank()) {
+                            if (loc.isNotBlank()) messages.add("$loc: $msg") else messages.add(msg)
+                        }
+                    }
+                    messages.joinToString("; ")
+                }
+                is JSONObject -> detailObj.optString("msg", detailObj.toString())
+                null -> ""
+                else -> detailObj.toString()
+            }
+            val msg = detailStr.ifBlank {
+                json.optString("error", "").ifBlank { json.optString("message", "") }
+            }
+            if (msg.isNotBlank()) "HTTP $code: $msg" else "HTTP $code"
+        } catch (_: Exception) {
+            "HTTP $code"
+        }
+    }
+
+    private fun copyUriToTempVideo(context: Context, uri: android.net.Uri): File {
+        val tempOutput = File(context.cacheDir, "upload_video_${UUID.randomUUID()}.mp4")
+        val inputStream = when (uri.scheme) {
+            "file" -> uri.path?.let { File(it).inputStream() }
+            null -> File(uri.toString()).inputStream()
+            else -> context.contentResolver.openInputStream(uri)
+        }
+        inputStream?.use { input ->
+            FileOutputStream(tempOutput).use { output -> input.copyTo(output) }
+        }
+        return tempOutput
+    }
+
+    companion object {
+        private const val TAG = "FastApiMediaUploader"
+
+        private fun defaultHttpClient(): OkHttpClient {
+            return OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(120, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .connectionSpecs(listOf(okhttp3.ConnectionSpec.MODERN_TLS, okhttp3.ConnectionSpec.CLEARTEXT))
+                .build()
+        }
+    }
+}

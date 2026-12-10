@@ -289,6 +289,11 @@ class UserContactRequest(BaseModel):
     phoneNumber: str = ""
 
 
+class FcmTokenRequest(BaseModel):
+    phoneNumber: str = ""
+    fcmToken: str
+
+
 class AdminLoginPayload(BaseModel):
     username: str
     password: str
@@ -728,6 +733,28 @@ def log_deletion_audit(
         logger.warning("Failed to record deletion audit log: %s", e)
 
 
+def trigger_realtime_notification(
+    cur: pymysql.cursors.Cursor,
+    user_phone: str,
+    title: str,
+    body: str,
+    notif_type: str = "general",
+    post_id: str = "",
+) -> None:
+    try:
+        notif_id = str(uuid.uuid4())
+        now_m = now_millis()
+        cur.execute(
+            """
+            INSERT INTO notifications (id, user_phone, title, body, type, post_id, is_read, created_at_millis)
+            VALUES (%s, %s, %s, %s, %s, %s, 0, %s)
+            """,
+            (notif_id, user_phone, title[:240], body[:900], notif_type[:60], post_id[:60], now_m),
+        )
+    except Exception as e:
+        logger.warning("Failed to record realtime notification in MySQL: %s", e)
+
+
 def cleanup_media_file_and_metadata(cur: pymysql.cursors.Cursor, media_url_or_filename: str) -> None:
     if not media_url_or_filename or not media_url_or_filename.strip():
         return
@@ -1017,29 +1044,6 @@ def health_check() -> JSONResponse:
         )
 
 
-@app.get("/imagekit-auth", dependencies=[Depends(require_admin_auth)])
-def imagekit_auth() -> dict[str, Any]:
-    private_key = os.getenv("IMAGEKIT_PRIVATE_KEY", "").strip()
-    if not is_configured_secret(private_key):
-        raise HTTPException(
-            status_code=503,
-            detail="ImageKit signing key is not configured on the server.",
-        )
-    token = secrets.token_hex(16)
-    expire = int(time.time()) + 1800
-    signature = hmac.new(
-        private_key.encode("utf-8"),
-        f"{token}{expire}".encode("utf-8"),
-        hashlib.sha1,
-    ).hexdigest()
-    return {
-        "token": token,
-        "expire": expire,
-        "signature": signature,
-        "publicKey": os.getenv("IMAGEKIT_PUBLIC_KEY", "").strip(),
-    }
-
-
 @app.get("/posts")
 def list_posts(
     limit: int = Query(default=50, ge=1, le=100),
@@ -1125,6 +1129,14 @@ def create_post(payload: PostCreateRequest) -> dict[str, Any]:
                     created_at_millis,
                 ),
             )
+            trigger_realtime_notification(
+                cur,
+                user_phone="",
+                title=f"New Mission Post: {title[:50]}" if title else "New Mission Post",
+                body=content[:100] if content else "Check out the latest post on Mission No Caste!",
+                notif_type="post",
+                post_id=post_id,
+            )
         conn.commit()
 
     return {"id": post_id, "createdAtMillis": created_at_millis}
@@ -1141,6 +1153,40 @@ def update_likes(post_id: str, payload: LikesUpdateRequest) -> dict[str, Any]:
             )
         conn.commit()
     return {"ok": True, "likesCount": likes_count}
+
+
+@app.post("/posts/{post_id}/like")
+def like_post(post_id: str) -> dict[str, Any]:
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE posts SET likes_count = likes_count + 1 WHERE id = %s",
+                (post_id,),
+            )
+            cur.execute("SELECT likes_count FROM posts WHERE id = %s", (post_id,))
+            row = cur.fetchone()
+            likes = 0
+            if row:
+                likes = row["likes_count"] if isinstance(row, dict) else row[0]
+        conn.commit()
+    return {"ok": True, "postId": post_id, "likesCount": likes}
+
+
+@app.delete("/posts/{post_id}/like")
+def unlike_post(post_id: str) -> dict[str, Any]:
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE posts SET likes_count = GREATEST(likes_count - 1, 0) WHERE id = %s",
+                (post_id,),
+            )
+            cur.execute("SELECT likes_count FROM posts WHERE id = %s", (post_id,))
+            row = cur.fetchone()
+            likes = 0
+            if row:
+                likes = row["likes_count"] if isinstance(row, dict) else row[0]
+        conn.commit()
+    return {"ok": True, "postId": post_id, "likesCount": likes}
 
 
 @app.patch("/posts/{post_id}/comments-count")
@@ -1268,6 +1314,14 @@ def create_comment(post_id: str, payload: CommentCreateRequest) -> dict[str, Any
                     """,
                     (post_id, post_id),
                 )
+                trigger_realtime_notification(
+                    cur,
+                    user_phone="",
+                    title=f"New Comment by {author_name}",
+                    body=comment_text[:100],
+                    notif_type="comment",
+                    post_id=post_id,
+                )
             conn.commit()
         except HTTPException:
             raise
@@ -1362,7 +1416,20 @@ def list_recent_deletions(since_millis: int = Query(default=0, ge=0)) -> dict[st
                 (since_millis,),
             )
             rows = cur.fetchall()
-    deletions = [{"type": r[0], "id": r[1], "deletedAtMillis": r[2]} for r in rows]
+    deletions = []
+    for r in rows:
+        if isinstance(r, dict):
+            deletions.append({
+                "type": str(r.get("content_type", "")),
+                "id": str(r.get("content_id", "")),
+                "deletedAtMillis": safe_int(r.get("deleted_at_millis"), 0)
+            })
+        elif isinstance(r, (tuple, list)):
+            deletions.append({
+                "type": str(r[0]),
+                "id": str(r[1]),
+                "deletedAtMillis": safe_int(r[2], 0)
+            })
     return {"deletions": deletions}
 
 

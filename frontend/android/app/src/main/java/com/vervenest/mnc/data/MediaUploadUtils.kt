@@ -1,0 +1,167 @@
+package com.vervenest.mnc.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.Log
+import okhttp3.MediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+
+const val MAX_VIDEO_BYTES: Long = 100_000_000L
+const val MAX_VIDEO_DURATION_MS: Long = 600_000L
+
+interface MediaUploader {
+    suspend fun uploadImage(
+        localUriString: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String>
+
+    suspend fun uploadPoster(
+        localUriString: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String>
+
+    suspend fun uploadVideo(
+        localUriString: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String>
+}
+
+object MediaUploadUtils {
+    private const val TAG = "MediaUploadUtils"
+
+    fun resolveUri(rawUriOrPath: String): Uri {
+        val trimmed = rawUriOrPath.trim()
+        return if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
+            Uri.parse(trimmed)
+        } else {
+            Uri.fromFile(File(trimmed))
+        }
+    }
+
+    fun compressImageToJpeg(
+        context: Context,
+        imageUri: Uri,
+        maxBytes: Long = 4_500_000L,
+        maxDimensionPx: Int = 1920
+    ): ByteArray {
+        val inputStream: InputStream = context.contentResolver.openInputStream(imageUri)
+            ?: throw IllegalArgumentException("Cannot open image stream from URI: $imageUri")
+
+        val bytes = inputStream.use { it.readBytes() }
+        if (bytes.size <= maxBytes) {
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
+            val w = boundsOptions.outWidth
+            val h = boundsOptions.outHeight
+            if (w <= maxDimensionPx && h <= maxDimensionPx && boundsOptions.outMimeType == "image/jpeg") {
+                return bytes
+            }
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+        val origW = decodeOptions.outWidth
+        val origH = decodeOptions.outHeight
+
+        var sampleSize = 1
+        while ((origW / sampleSize) > maxDimensionPx || (origH / sampleSize) > maxDimensionPx) {
+            sampleSize *= 2
+        }
+
+        val scaledOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decodedBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, scaledOptions)
+            ?: throw IllegalStateException("Failed to decode image bitmap")
+
+        var quality = 88
+        val stream = ByteArrayOutputStream()
+        decodedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+        var resultBytes = stream.toByteArray()
+
+        while (resultBytes.size > maxBytes && quality > 30) {
+            quality -= 10
+            stream.reset()
+            decodedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+            resultBytes = stream.toByteArray()
+        }
+
+        decodedBitmap.recycle()
+        return resultBytes
+    }
+
+    fun validateVideoLimits(
+        context: Context,
+        videoUri: Uri,
+        maxBytes: Long = 100_000_000L,
+        maxDurationMs: Long = 600_000L
+    ): String? {
+        val fileSize = try {
+            context.contentResolver.openAssetFileDescriptor(videoUri, "r")?.use { it.length } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+
+        if (fileSize > maxBytes) {
+            val mb = maxBytes / (1024 * 1024)
+            return "Video size exceeds $mb MB limit."
+        }
+
+        val durationMs = extractVideoDurationMs(context, videoUri)
+        if (durationMs > maxDurationMs) {
+            val minutes = maxDurationMs / 60_000L
+            return "Video duration exceeds $minutes minutes limit."
+        }
+
+        return null
+    }
+
+    fun extractVideoDurationMs(context: Context, videoUri: Uri): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (videoUri.scheme == "content") {
+                retriever.setDataSource(context, videoUri)
+            } else {
+                retriever.setDataSource(videoUri.path)
+            }
+            val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            durStr?.toLongOrNull() ?: 0L
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to extract video duration: ${e.message}")
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    class CountingFileRequestBody(
+        private val file: File,
+        private val contentType: MediaType?,
+        private val onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = contentType
+
+        override fun contentLength(): Long = file.length()
+
+        override fun writeTo(sink: BufferedSink) {
+            val total = contentLength()
+            var uploaded = 0L
+            val buffer = ByteArray(8192)
+            file.inputStream().use { inputStream ->
+                var read: Int
+                while (inputStream.read(buffer).also { read = it } != -1) {
+                    sink.buffer.write(buffer, 0, read)
+                    uploaded += read
+                    onProgress(uploaded, total)
+                }
+            }
+        }
+    }
+}
