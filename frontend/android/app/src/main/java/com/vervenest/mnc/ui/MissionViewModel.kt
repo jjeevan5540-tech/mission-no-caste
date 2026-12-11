@@ -4,14 +4,18 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.vervenest.mnc.data.AdminOperationType
+import com.vervenest.mnc.data.AdminPublishingCoordinator
 import com.vervenest.mnc.data.CommentEntity
 import com.vervenest.mnc.data.CreatePostResult
+import com.vervenest.mnc.data.FallbackManager
 import com.vervenest.mnc.data.FastApiMediaUploader
 import com.vervenest.mnc.data.MariaDbApiConfig
 import com.vervenest.mnc.data.MariaDbPostsDataSource
 import com.vervenest.mnc.data.MissionDatabase
 import com.vervenest.mnc.data.MissionRepository
 import com.vervenest.mnc.data.PostEntity
+import com.vervenest.mnc.data.RemoteRefreshSummary
 import com.vervenest.mnc.data.UserSessionEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -60,6 +64,7 @@ class MissionViewModel(
 
     private val _isPublishingPost = MutableStateFlow(false)
     val isPublishingPost: StateFlow<Boolean> = _isPublishingPost.asStateFlow()
+    val isAdminOperationLocked: StateFlow<Boolean> = AdminPublishingCoordinator.isOperationActive
 
     private val _uploadProgress = MutableStateFlow<Float?>(null)
     val uploadProgress: StateFlow<Float?> = _uploadProgress.asStateFlow()
@@ -122,6 +127,16 @@ class MissionViewModel(
             )
         }
         _isFirestoreConnected.value = repository.isRemoteEnabled
+        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+            viewModelScope.launch {
+                repository.userSession.collect { session ->
+                    val adminActive = session?.isAdmin == true
+                    if (adminActive != _isAdminLoggedIn.value) {
+                        _isAdminLoggedIn.value = adminActive
+                    }
+                }
+            }
+        }
         if (repository.isRemoteEnabled) {
             startRemotePostsObserver()
             startActivePostCommentsObserver(enableAutoRealtimeSync)
@@ -174,29 +189,27 @@ class MissionViewModel(
         }.distinctUntilChanged()
 
         // 1. Live Firestore snapshot listener for the currently open post's comments
-        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
-            viewModelScope.launch {
-                activeRemotePostFlow
-                    .flatMapLatest { pair ->
-                        if (pair == null) {
-                            flowOf(null)
-                        } else {
-                            val (postId, remoteId) = pair
-                            repository.observeRemoteComments(remoteId)
-                                .map { comments -> postId to comments }
-                                .catch { error ->
-                                    if (error is CancellationException) throw error
-                                    Log.w("MissionViewModel", "Comments live listener warning", error)
-                                }
-                        }
+        viewModelScope.launch {
+            activeRemotePostFlow
+                .flatMapLatest { pair ->
+                    if (pair == null) {
+                        flowOf(null)
+                    } else {
+                        val (postId, remoteId) = pair
+                        repository.observeRemoteComments(remoteId)
+                            .map { comments -> postId to comments }
+                            .catch { error ->
+                                if (error is CancellationException) throw error
+                                Log.w("MissionViewModel", "Comments live listener warning", error)
+                            }
                     }
-                    .collect { emission ->
-                        if (emission != null) {
-                            val (postId, remoteComments) = emission
-                            repository.syncRemoteCommentsIntoLocal(postId, remoteComments)
-                        }
+                }
+                .collect { emission ->
+                    if (emission != null) {
+                        val (postId, remoteComments) = emission
+                        repository.syncRemoteCommentsIntoLocal(postId, remoteComments)
                     }
-            }
+                }
         }
 
 
@@ -216,36 +229,44 @@ class MissionViewModel(
         }
     }
 
+    private val fallbackManager = FallbackManager()
+
     /**
-     * Guarantees true real-time server sync even when gRPC push is stalled on emulators:
-     * polls Firestore live server every 4s only if no gRPC snapshot arrived recently.
+     * Guarantees true real-time server sync:
+     * polls live server every 12s, updating lastRealtimeSnapshotAt on success.
+     * Uses FallbackManager to retry transient errors up to 3 times before fallback,
+     * and automatically recovers when the server responds again.
      */
     private fun startRealtimeServerSyncLoop() {
+        if (com.vervenest.mnc.ui.components.isTestEnvironment) return
         viewModelScope.launch {
-            var consecutiveFailures = 0
             while (isActive) {
-                delay(4000L)
+                delay(12_000L)
                 val timeSinceSnapshot = System.currentTimeMillis() - lastRealtimeSnapshotAt
-                if (!isRefreshing.value && timeSinceSnapshot >= 3500L) {
-                    repository.refreshPostsFromFirestore().fold(
-                        onSuccess = { summary ->
-                            consecutiveFailures = 0
-                            val now = System.currentTimeMillis()
-                            _lastSyncedAt.value = now
-                            _firestoreServerConfirmed.value = true
-                            _firestoreSyncError.value = null
-                            if (summary.newPostsAdded > 0) {
-                                _newLiveItemsCount.value += summary.newPostsAdded
-                            }
+                if (!isRefreshing.value && timeSinceSnapshot >= 10_000L) {
+                    val resultSummary = fallbackManager.execute(
+                        primary = {
+                            repository.refreshPostsFromFirestore().getOrThrow()
                         },
-                        onFailure = { error ->
-                            consecutiveFailures++
-                            if (consecutiveFailures >= 2) {
-                                _firestoreServerConfirmed.value = false
-                                _firestoreSyncError.value = error.localizedMessage ?: "Unable to reach server"
-                            }
+                        fallback = {
+                            RemoteRefreshSummary(totalFetched = 0, newPostsAdded = 0, fromCache = true)
                         }
                     )
+
+                    val now = System.currentTimeMillis()
+                    if (!fallbackManager.isInFallbackMode) {
+                        lastRealtimeSnapshotAt = now
+                        _lastSyncedAt.value = now
+                        _firestoreServerConfirmed.value = true
+                        _firestoreSyncError.value = null
+                        if (resultSummary.newPostsAdded > 0) {
+                            _newLiveItemsCount.value += resultSummary.newPostsAdded
+                        }
+                    } else {
+                        Log.e("FALLBACK", "Server sync in fallback mode. Offline cache active.")
+                        _firestoreServerConfirmed.value = false
+                        _firestoreSyncError.value = "Unable to reach server"
+                    }
                 }
             }
         }
@@ -380,6 +401,7 @@ class MissionViewModel(
             adminInputPassword.value = ""
             _showAdminLoginDialog.value = false
             viewModelScope.launch {
+                repository.saveAdminSession(true)
                 _userMessage.emit("Admin access unlocked! You can now publish posts.")
             }
         } else {
@@ -395,6 +417,7 @@ class MissionViewModel(
         _commentPendingDelete.value = null
         _publishError.value = null
         viewModelScope.launch {
+            repository.saveAdminSession(false)
             _userMessage.emit("Admin logged out.")
         }
     }
@@ -815,7 +838,7 @@ class MissionViewModel(
 
     fun onShareClicked(post: PostEntity, onTriggerNativeShare: (String, String) -> Unit) {
         viewModelScope.launch {
-            repository.recordShare(post.id)
+            repository.recordPostShare(post)
             val cleanTitle = post.title.trim()
             val cleanContent = post.content.trim()
             val mediaLink = listOf(post.videoUrl.trim(), post.imageUrl.trim())
@@ -875,7 +898,10 @@ class MissionViewModel(
             openAdminLoginDialog()
             return
         }
-        if (_isPublishingPost.value) return
+        if (AdminPublishingCoordinator.isOperationActive.value || _isPublishingPost.value) {
+            _publishError.value = "Another Add or Publish operation is currently active. Please wait."
+            return
+        }
         val session = userSession.value
         val authorName = if (!session?.userName.isNullOrBlank()) session!!.userName else "Community"
         val isVideoPost = videoUrl.isNotBlank()

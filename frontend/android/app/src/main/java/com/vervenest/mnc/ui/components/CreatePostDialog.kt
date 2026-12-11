@@ -82,6 +82,7 @@ fun CreatePostDialog(
     userSession: UserSessionEntity? = null,
     existingPosts: List<PostEntity> = emptyList(),
     isPublishing: Boolean = false,
+    isAdminOperationLocked: Boolean = false,
     uploadProgress: Float? = null,
     publishError: String? = null,
     onDismiss: () -> Unit,
@@ -205,7 +206,7 @@ fun CreatePostDialog(
     val hasAnyContent = title.isNotBlank() || content.isNotBlank() || imageUrl.isNotBlank() || videoUrl.isNotBlank()
     val isUploadingMedia = isProcessingImage || isProcessingVideo
     val isBlockedByDuplicate = duplicateMatch.isDuplicate && !allowDuplicateOverride
-    val canPublish = hasAnyContent && !isUploadingMedia && !isPublishing && !isBlockedByDuplicate
+    val canPublish = hasAnyContent && !isUploadingMedia && !isPublishing && !isAdminOperationLocked && !isBlockedByDuplicate
 
     val previewPost = remember(title, content, category, imageUrl, videoUrl, videoDuration, userSession) {
         val isVideo = videoUrl.isNotBlank()

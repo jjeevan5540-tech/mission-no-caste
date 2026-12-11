@@ -61,6 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import com.vervenest.mnc.data.AdminOperationType
+import com.vervenest.mnc.data.AdminPublishingCoordinator
 import com.vervenest.mnc.data.MediaUploadUtils
 import com.vervenest.mnc.data.MAX_VIDEO_BYTES
 import com.vervenest.mnc.data.MAX_VIDEO_DURATION_MS
@@ -129,6 +131,22 @@ suspend fun persistMediaToAppStorage(
         return@withContext MediaPersistResult(
             uriString = uri.toString(),
             isValid = true
+        )
+    }
+
+    val opType = when (prefix) {
+        "poster" -> AdminOperationType.ADD_POSTER
+        "video" -> AdminOperationType.ADD_VIDEO
+        else -> AdminOperationType.ADD_IMAGE
+    }
+
+    val acquired = AdminPublishingCoordinator.tryAcquire(opType)
+    if (!acquired) {
+        return@withContext MediaPersistResult(
+            uriString = "",
+            mimeType = "",
+            isValid = false,
+            errorMessage = "Another Add or Publish operation is active. Please wait."
         )
     }
 
@@ -245,6 +263,8 @@ suspend fun persistMediaToAppStorage(
             isValid = false,
             errorMessage = e.localizedMessage ?: "Failed to upload selected file."
         )
+    } finally {
+        AdminPublishingCoordinator.release(opType)
     }
 }
 

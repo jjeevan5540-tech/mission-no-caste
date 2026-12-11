@@ -295,10 +295,11 @@ class MissionRepository(
         // Intentionally empty
     }
 
-    suspend fun saveUserSession(name: String, phone: String): Result<Unit> {
+    suspend fun saveUserSession(name: String, phone: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanName = name.trim()
         val cleanPhone = phone.trim()
-        val session = UserSessionEntity(
+        val current = dao.getUserSessionOnce()
+        val session = (current ?: UserSessionEntity()).copy(
             id = 1,
             isSessionRegistered = true,
             userName = cleanName,
@@ -307,12 +308,31 @@ class MissionRepository(
         )
         dao.saveUserSession(session)
 
-        val remote = remoteDataSource ?: return Result.success(Unit)
-        return remote.saveUserContact(name = cleanName, phoneNumber = cleanPhone).map { Unit }
+        val remote = remoteDataSource ?: return@withContext Result.success(Unit)
+        return@withContext remote.saveUserContact(name = cleanName, phoneNumber = cleanPhone).map { Unit }
     }
 
-    suspend fun clearUserSession() {
-        dao.clearUserSession()
+    suspend fun clearUserSession() = withContext(Dispatchers.IO) {
+        val current = dao.getUserSessionOnce()
+        if (current != null) {
+            val session = current.copy(
+                isSessionRegistered = false,
+                userName = "",
+                userPhone = ""
+            )
+            dao.saveUserSession(session)
+        } else {
+            dao.clearUserSession()
+        }
+    }
+
+    suspend fun saveAdminSession(isAdmin: Boolean) = withContext(Dispatchers.IO) {
+        val current = dao.getUserSessionOnce()
+        val session = (current ?: UserSessionEntity()).copy(
+            id = 1,
+            isAdmin = isAdmin
+        )
+        dao.saveUserSession(session)
     }
 
     suspend fun submitComment(
@@ -481,6 +501,16 @@ class MissionRepository(
         Result.success(Unit)
     }
 
+    suspend fun recordPostShare(post: PostEntity): Result<Unit> = withContext(Dispatchers.IO) {
+        val remote = remoteDataSource
+        val postRemoteId = post.remoteId.removePrefix("pending:").trim()
+        if (remote != null && postRemoteId.isNotBlank()) {
+            remote.recordPostShare(postRemoteId)
+        }
+        dao.incrementShares(post.id)
+        Result.success(Unit)
+    }
+
     suspend fun checkDuplicatePost(
         title: String,
         content: String,
@@ -509,128 +539,144 @@ class MissionRepository(
         allowDuplicate: Boolean = false,
         onUploadProgress: (Float) -> Unit = {}
     ): CreatePostResult {
-        if (!allowDuplicate) {
-            val match = checkDuplicatePost(
-                title = title,
-                content = content,
-                imageUrl = imageUrl,
-                videoUrl = videoUrl
+        val opType = when {
+            videoUrl.isNotBlank() -> AdminOperationType.PUBLISH_VIDEO
+            imageUrl.contains("poster", ignoreCase = true) || category.equals("Poster", ignoreCase = true) -> AdminOperationType.PUBLISH_POSTER
+            imageUrl.isNotBlank() -> AdminOperationType.PUBLISH_POST
+            else -> AdminOperationType.PUBLISH_POST
+        }
+
+        val acquired = AdminPublishingCoordinator.tryAcquire(opType)
+        if (!acquired) {
+            return CreatePostResult.SyncError("Another Add or Publish operation is currently active. Please wait.")
+        }
+
+        try {
+            if (!allowDuplicate) {
+                val match = checkDuplicatePost(
+                    title = title,
+                    content = content,
+                    imageUrl = imageUrl,
+                    videoUrl = videoUrl
+                )
+                if (match.isDuplicate) {
+                    return CreatePostResult.DuplicateBlocked(match)
+                }
+            }
+
+            var resolvedImageUrl = imageUrl.trim()
+            var resolvedVideoUrl = videoUrl.trim()
+            val remote = remoteDataSource
+
+            if (remote != null && mediaUploader != null) {
+                val needsImageUpload = resolvedImageUrl.isNotBlank() &&
+                    !resolvedImageUrl.startsWith("http://") &&
+                    !resolvedImageUrl.startsWith("https://")
+                val needsVideoUpload = resolvedVideoUrl.isNotBlank() &&
+                    !resolvedVideoUrl.startsWith("http://") &&
+                    !resolvedVideoUrl.startsWith("https://")
+
+                if (needsImageUpload) {
+                    val isPoster = category.equals("Poster", ignoreCase = true) ||
+                        category.equals("Story", ignoreCase = true) ||
+                        resolvedImageUrl.contains("poster", ignoreCase = true)
+                    val uploadRes = if (isPoster) {
+                        mediaUploader.uploadPoster(resolvedImageUrl) { fraction ->
+                            val scaled = if (needsVideoUpload) fraction * 0.5f else fraction
+                            onUploadProgress(scaled)
+                        }
+                    } else {
+                        mediaUploader.uploadImage(resolvedImageUrl) { fraction ->
+                            val scaled = if (needsVideoUpload) fraction * 0.5f else fraction
+                            onUploadProgress(scaled)
+                        }
+                    }
+                    val err = uploadRes.exceptionOrNull()
+                    if (err != null) {
+                        return CreatePostResult.SyncError(
+                            err.localizedMessage ?: err.message ?: "Image/Poster upload failed."
+                        )
+                    }
+                    resolvedImageUrl = uploadRes.getOrDefault("")
+                }
+
+                if (needsVideoUpload) {
+                    val uploadRes = mediaUploader.uploadVideo(resolvedVideoUrl) { fraction ->
+                        val scaled = if (needsImageUpload) 0.5f + (fraction * 0.5f) else fraction
+                        onUploadProgress(scaled)
+                    }
+                    val err = uploadRes.exceptionOrNull()
+                    if (err != null) {
+                        return CreatePostResult.SyncError(
+                            err.localizedMessage ?: err.message ?: "Video upload failed."
+                        )
+                    }
+                    resolvedVideoUrl = uploadRes.getOrDefault("")
+                }
+            }
+
+            val resolvedType = if (resolvedVideoUrl.isNotBlank()) "VIDEO" else "POST"
+            val createdAtMillis = System.currentTimeMillis()
+            val newPost = PostEntity(
+                type = resolvedType,
+                authorName = authorName,
+                authorTitle = authorRole,
+                timestamp = createdAtMillis,
+                timeAgo = "Just now",
+                title = title.trim(),
+                content = content.trim(),
+                imageUrl = resolvedImageUrl,
+                videoDuration = videoDuration.trim(),
+                videoTagline = if (resolvedType == "VIDEO") "Community Video" else "",
+                videoUrl = resolvedVideoUrl,
+                category = category,
+                likesCount = 1,
+                commentsCount = 0,
+                sharesCount = 0,
+                isLiked = true
             )
-            if (match.isDuplicate) {
-                return CreatePostResult.DuplicateBlocked(match)
+            if (remote == null) {
+                val postId = dao.insertPost(newPost)
+                return CreatePostResult.Created(
+                    postId = postId,
+                    syncedToRemote = false
+                )
             }
-        }
 
-        var resolvedImageUrl = imageUrl.trim()
-        var resolvedVideoUrl = videoUrl.trim()
-        val remote = remoteDataSource
+            val publishResult = remote.publishPostWithStatus(newPost)
+            val error = publishResult.exceptionOrNull()
+            if (error != null) {
+                return CreatePostResult.SyncError(
+                    error.localizedMessage ?: error.message ?: "Unable to write to server."
+                )
+            }
+            val pub = publishResult.getOrNull()
+            if (pub == null || !pub.confirmedByServer) {
+                return CreatePostResult.SyncError(
+                    "Server did not confirm upload. Check internet connection."
+                )
+            }
 
-        if (remote != null && mediaUploader != null) {
-            val needsImageUpload = resolvedImageUrl.isNotBlank() &&
-                !resolvedImageUrl.startsWith("http://") &&
-                !resolvedImageUrl.startsWith("https://")
-            val needsVideoUpload = resolvedVideoUrl.isNotBlank() &&
-                !resolvedVideoUrl.startsWith("http://") &&
-                !resolvedVideoUrl.startsWith("https://")
-
-            if (needsImageUpload) {
-                val isPoster = category.equals("Poster", ignoreCase = true) ||
-                    category.equals("Story", ignoreCase = true) ||
-                    resolvedImageUrl.contains("poster", ignoreCase = true)
-                val uploadRes = if (isPoster) {
-                    mediaUploader.uploadPoster(resolvedImageUrl) { fraction ->
-                        val scaled = if (needsVideoUpload) fraction * 0.5f else fraction
-                        onUploadProgress(scaled)
-                    }
-                } else {
-                    mediaUploader.uploadImage(resolvedImageUrl) { fraction ->
-                        val scaled = if (needsVideoUpload) fraction * 0.5f else fraction
-                        onUploadProgress(scaled)
-                    }
-                }
-                val err = uploadRes.exceptionOrNull()
-                if (err != null) {
-                    return CreatePostResult.SyncError(
-                        err.localizedMessage ?: err.message ?: "Image/Poster upload failed."
+            val normalized = NormalizedPost.fromPost(newPost)
+            val postId = syncMutex.withLock {
+                val existing = dao.getPostByRemoteId(pub.docId)
+                existing?.id ?: dao.insertPost(
+                    newPost.copy(
+                        remoteId = pub.docId,
+                        title = newPost.title.trim(),
+                        content = newPost.content.trim(),
+                        authorName = normalized.authorName,
+                        category = normalized.category
                     )
-                }
-                resolvedImageUrl = uploadRes.getOrDefault("")
+                )
             }
 
-            if (needsVideoUpload) {
-                val uploadRes = mediaUploader.uploadVideo(resolvedVideoUrl) { fraction ->
-                    val scaled = if (needsImageUpload) 0.5f + (fraction * 0.5f) else fraction
-                    onUploadProgress(scaled)
-                }
-                val err = uploadRes.exceptionOrNull()
-                if (err != null) {
-                    return CreatePostResult.SyncError(
-                        err.localizedMessage ?: err.message ?: "Video upload failed."
-                    )
-                }
-                resolvedVideoUrl = uploadRes.getOrDefault("")
-            }
-        }
-
-        val resolvedType = if (resolvedVideoUrl.isNotBlank()) "VIDEO" else "POST"
-        val createdAtMillis = System.currentTimeMillis()
-        val newPost = PostEntity(
-            type = resolvedType,
-            authorName = authorName,
-            authorTitle = authorRole,
-            timestamp = createdAtMillis,
-            timeAgo = "Just now",
-            title = title.trim(),
-            content = content.trim(),
-            imageUrl = resolvedImageUrl,
-            videoDuration = videoDuration.trim(),
-            videoTagline = if (resolvedType == "VIDEO") "Community Video" else "",
-            videoUrl = resolvedVideoUrl,
-            category = category,
-            likesCount = 1,
-            commentsCount = 0,
-            sharesCount = 0,
-            isLiked = true
-        )
-        if (remote == null) {
-            val postId = dao.insertPost(newPost)
             return CreatePostResult.Created(
                 postId = postId,
-                syncedToRemote = false
+                syncedToRemote = true
             )
+        } finally {
+            AdminPublishingCoordinator.release(opType)
         }
-
-        val publishResult = remote.publishPostWithStatus(newPost)
-        val error = publishResult.exceptionOrNull()
-        if (error != null) {
-            return CreatePostResult.SyncError(
-                error.localizedMessage ?: error.message ?: "Unable to write to server."
-            )
-        }
-        val pub = publishResult.getOrNull()
-        if (pub == null || !pub.confirmedByServer) {
-            return CreatePostResult.SyncError(
-                "Server did not confirm upload. Check internet connection."
-            )
-        }
-
-        val normalized = NormalizedPost.fromPost(newPost)
-        val postId = syncMutex.withLock {
-            val existing = dao.getPostByRemoteId(pub.docId)
-            existing?.id ?: dao.insertPost(
-                newPost.copy(
-                    remoteId = pub.docId,
-                    title = newPost.title.trim(),
-                    content = newPost.content.trim(),
-                    authorName = normalized.authorName,
-                    category = normalized.category
-                )
-            )
-        }
-
-        return CreatePostResult.Created(
-            postId = postId,
-            syncedToRemote = true
-        )
     }
 }

@@ -513,6 +513,37 @@ class MariaDbPostsDataSource(
         }
     }
 
+    override suspend fun recordPostShare(postRemoteId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanPostId = postRemoteId.removePrefix("pending:").trim()
+        if (cleanPostId.isBlank()) return@withContext Result.success(Unit)
+        if (!config.isValid) {
+            return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
+        }
+        try {
+            val endpoint = "${config.normalizedBaseUrl}/posts/${encodedSegment(cleanPostId)}/share"
+            val request = Request.Builder()
+                .url(endpoint)
+                .withCommonHeaders()
+                .post("".toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful && response.code != 404) {
+                    return@withContext Result.failure(
+                        IllegalStateException(extractApiError(response.code, bodyStr))
+                    )
+                }
+                Result.success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("recordPostShare failed", e)
+            Result.failure(e)
+        }
+    }
+
     private fun extractJsonArray(rawBody: String, key: String): JSONArray {
         val trimmed = rawBody.trim()
         return if (trimmed.startsWith("[")) {

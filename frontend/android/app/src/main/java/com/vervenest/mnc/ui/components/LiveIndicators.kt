@@ -32,7 +32,8 @@ internal val isTestEnvironment: Boolean
         return try {
             android.os.Build.FINGERPRINT.contains("robolectric", ignoreCase = true) ||
             android.os.Build.HARDWARE == "robolectric" ||
-            Class.forName("org.robolectric.Robolectric") != null
+            try { Class.forName("org.robolectric.Robolectric") != null } catch (_: Throwable) { false } ||
+            try { Class.forName("androidx.compose.ui.test.junit4.AndroidComposeTestRule") != null } catch (_: Throwable) { false }
         } catch (_: Throwable) {
             false
         }

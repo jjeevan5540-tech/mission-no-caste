@@ -108,6 +108,9 @@ interface RemotePostsDataSource {
     ): Result<Unit> {
         return Result.success(Unit)
     }
+    suspend fun recordPostShare(postRemoteId: String): Result<Unit> {
+        return Result.success(Unit)
+    }
 }
 
 data class NormalizedPost(

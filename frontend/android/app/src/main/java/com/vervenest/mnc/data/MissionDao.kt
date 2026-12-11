@@ -100,6 +100,9 @@ interface MissionDao {
     @Query("SELECT * FROM user_session WHERE id = 1 LIMIT 1")
     fun getUserSession(): Flow<UserSessionEntity?>
 
+    @Query("SELECT * FROM user_session WHERE id = 1 LIMIT 1")
+    suspend fun getUserSessionOnce(): UserSessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveUserSession(session: UserSessionEntity)
 

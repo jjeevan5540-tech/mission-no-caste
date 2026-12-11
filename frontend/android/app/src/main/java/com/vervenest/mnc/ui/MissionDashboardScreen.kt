@@ -105,6 +105,7 @@ fun MissionDashboardScreen(
     val showVerificationDialog by viewModel.showVerificationDialog.collectAsStateWithLifecycle()
     val showCreatePostDialog by viewModel.showCreatePostDialog.collectAsStateWithLifecycle()
     val isPublishingPost by viewModel.isPublishingPost.collectAsStateWithLifecycle()
+    val isAdminOperationLocked by viewModel.isAdminOperationLocked.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
     val publishError by viewModel.publishError.collectAsStateWithLifecycle()
 
@@ -638,6 +639,7 @@ fun MissionDashboardScreen(
                 userSession = userSession,
                 existingPosts = allPosts,
                 isPublishing = isPublishingPost,
+                isAdminOperationLocked = isAdminOperationLocked,
                 uploadProgress = uploadProgress,
                 publishError = publishError,
                 onDismiss = { viewModel.closeCreatePost() },

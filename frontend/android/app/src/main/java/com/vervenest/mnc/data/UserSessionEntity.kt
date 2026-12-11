@@ -10,5 +10,6 @@ data class UserSessionEntity(
     val isSessionRegistered: Boolean = false,
     val userName: String = "",
     val userPhone: String = "",
-    val registeredAt: Long = 0L
+    val registeredAt: Long = 0L,
+    val isAdmin: Boolean = false
 )

@@ -1189,6 +1189,31 @@ def unlike_post(post_id: str) -> dict[str, Any]:
     return {"ok": True, "postId": post_id, "likesCount": likes}
 
 
+@app.post("/posts/{post_id}/share")
+def share_post(post_id: str) -> dict[str, Any]:
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE posts SET shares_count = shares_count + 1 WHERE id = %s",
+                (post_id,),
+            )
+            cur.execute("SELECT shares_count FROM posts WHERE id = %s", (post_id,))
+            row = cur.fetchone()
+            shares = 0
+            if row:
+                shares = row["shares_count"] if isinstance(row, dict) else row[0]
+            trigger_realtime_notification(
+                cur,
+                user_phone="",
+                title="Post Shared",
+                body=f"Post {post_id[:8]} was shared by a community member.",
+                notif_type="share",
+                post_id=post_id,
+            )
+        conn.commit()
+    return {"ok": True, "postId": post_id, "sharesCount": shares}
+
+
 @app.patch("/posts/{post_id}/comments-count")
 def update_comments_count(post_id: str, payload: CommentsCountUpdateRequest) -> dict[str, Any]:
     comments_count = safe_int(payload.commentsCount, 0, 0, MAX_COUNTER_VALUE)
