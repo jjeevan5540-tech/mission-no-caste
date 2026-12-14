@@ -172,11 +172,9 @@ class FastApiMediaUploader(
         if (clean.isBlank()) return ""
         val activeBase = apiConfig.normalizedBaseUrl
         return when {
-            clean.startsWith("http://127.0.0.1:8000") ||
-            clean.startsWith("http://10.0.2.2:8000") ||
-            clean.startsWith("http://localhost:8000") -> {
-                val path = clean.substringAfter(":8000")
-                "$activeBase$path"
+            clean.startsWith("https://example.com/") -> {
+                val path = clean.removePrefix("https://example.com/")
+                "$activeBase/$path"
             }
             clean.startsWith("/") -> "$activeBase$clean"
             else -> clean

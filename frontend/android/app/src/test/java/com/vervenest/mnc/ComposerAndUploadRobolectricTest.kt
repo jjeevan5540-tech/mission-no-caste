@@ -386,8 +386,8 @@ class ComposerAndUploadRobolectricTest {
         android.graphics.BitmapFactory.decodeByteArray(compressedBytes, 0, compressedBytes.size, bounds)
         assertTrue("Compressed width must be <= 1920, was ${bounds.outWidth}", bounds.outWidth <= 1920)
 
-        val uploadedImageUrl = "http://192.168.31.27:8000/api/posters/poster_test.jpg"
-        val uploadedVideoUrl = "http://192.168.31.27:8000/api/videos/video_test.mp4"
+        val uploadedImageUrl = "https://example.com/api/posters/poster_test.jpg"
+        val uploadedVideoUrl = "https://example.com/api/videos/video_test.mp4"
         assertTrue("Uploaded video URL must use direct ExoPlayer playback", isLocalOrDirectVideo(uploadedVideoUrl))
 
         val capturedUploadUrls = mutableListOf<String>()
@@ -407,7 +407,7 @@ class ComposerAndUploadRobolectricTest {
             }
             .build()
 
-        val apiConfig = com.vervenest.mnc.data.MariaDbApiConfig("http://192.168.31.27:8000", "test_key")
+        val apiConfig = com.vervenest.mnc.data.MariaDbApiConfig("https://example.com/", "test_key")
         val uploader = com.vervenest.mnc.data.FastApiMediaUploader(
             context = context,
             apiConfig = apiConfig,
@@ -446,7 +446,7 @@ class ComposerAndUploadRobolectricTest {
 
         assertTrue("Expected Created result, got $result", result is CreatePostResult.Created)
         assertEquals(2, capturedUploadUrls.size)
-        assertTrue(capturedUploadUrls.contains("http://192.168.31.27:8000/api/posters/upload"))
+        assertTrue(capturedUploadUrls.contains("https://example.com/api/posters/upload"))
         assertTrue("Upload progress should be reported", progressEvents.isNotEmpty())
         assertEquals(uploadedImageUrl, publishedPost?.imageUrl)
         assertEquals(uploadedVideoUrl, publishedPost?.videoUrl)
@@ -470,7 +470,7 @@ class ComposerAndUploadRobolectricTest {
             .addInterceptor { chain ->
                 val req = chain.request()
                 fastApiUploadCalls++
-                val uniqueUrl = "http://192.168.31.27:8000/api/posters/${expectedToken}_${fastApiUploadCalls}.jpg"
+                val uniqueUrl = "https://example.com/api/posters/${expectedToken}_${fastApiUploadCalls}.jpg"
                 okhttp3.Response.Builder()
                     .request(req)
                     .protocol(okhttp3.Protocol.HTTP_1_1)
@@ -481,7 +481,7 @@ class ComposerAndUploadRobolectricTest {
             }
             .build()
 
-        val apiConfig = com.vervenest.mnc.data.MariaDbApiConfig("http://192.168.31.27:8000", "test_key")
+        val apiConfig = com.vervenest.mnc.data.MariaDbApiConfig("https://example.com/", "test_key")
         val uploader = com.vervenest.mnc.data.FastApiMediaUploader(
             context = context,
             apiConfig = apiConfig,
@@ -518,7 +518,7 @@ class ComposerAndUploadRobolectricTest {
         assertTrue("First image upload must succeed, got $firstResult", firstResult is CreatePostResult.Created)
         assertEquals(1, fastApiUploadCalls)
         assertEquals(
-            "http://192.168.31.27:8000/api/posters/${expectedToken}_1.jpg",
+            "https://example.com/api/posters/${expectedToken}_1.jpg",
             publishedRemotePosts.first().imageUrl
         )
 

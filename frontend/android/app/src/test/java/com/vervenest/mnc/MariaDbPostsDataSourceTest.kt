@@ -51,7 +51,7 @@ class MariaDbPostsDataSourceTest {
     @Test
     fun configValidation_acceptsHttpsAndEmulatorLoopback_rejectsPhpMyAdminAndPlaceholders() {
         assertTrue(MariaDbApiConfig("https://api.example.org/mission-api", "secret").isValid)
-        assertTrue(MariaDbApiConfig("http://10.0.2.2:8080/mission-api", "secret").isValid)
+        assertTrue(MariaDbApiConfig("https://example.com:8080/mission-api", "secret").isValid)
 
         assertFalse(MariaDbApiConfig("", "").isValid)
         assertFalse(MariaDbApiConfig("MARIADB_API_BASE_URL_PLACEHOLDER", "").isValid)

@@ -31,29 +31,8 @@ data class MariaDbApiConfig(
             val clean = normalizedBaseUrl
             if (!isConfiguredValue(clean)) return false
             val lower = clean.lowercase()
-            // Require HTTPS for remote servers; allow http://10.0.2.2 and local IP subnets for local development.
             val isHttps = lower.startsWith("https://")
-            val isEmulatorLoopback = lower.startsWith("http://10.0.2.2")
-            val isLocalIp = lower.startsWith("http://127.0.0.1") ||
-                lower.startsWith("http://192.168.") ||
-                lower.startsWith("http://10.") ||
-                lower.startsWith("http://172.16.") ||
-                lower.startsWith("http://172.17.") ||
-                lower.startsWith("http://172.18.") ||
-                lower.startsWith("http://172.19.") ||
-                lower.startsWith("http://172.20.") ||
-                lower.startsWith("http://172.21.") ||
-                lower.startsWith("http://172.22.") ||
-                lower.startsWith("http://172.23.") ||
-                lower.startsWith("http://172.24.") ||
-                lower.startsWith("http://172.25.") ||
-                lower.startsWith("http://172.26.") ||
-                lower.startsWith("http://172.27.") ||
-                lower.startsWith("http://172.28.") ||
-                lower.startsWith("http://172.29.") ||
-                lower.startsWith("http://172.30.") ||
-                lower.startsWith("http://172.31.")
-            if (!isHttps && !isEmulatorLoopback && !isLocalIp) return false
+            if (!isHttps) return false
             if (lower.contains("/phpmyadmin")) return false
             return true
         }
@@ -558,11 +537,9 @@ class MariaDbPostsDataSource(
         if (clean.isBlank()) return ""
         val activeBase = config.normalizedBaseUrl
         return when {
-            clean.startsWith("http://127.0.0.1:8000") ||
-            clean.startsWith("http://10.0.2.2:8000") ||
-            clean.startsWith("http://localhost:8000") -> {
-                val path = clean.substringAfter(":8000")
-                "$activeBase$path"
+            clean.startsWith("https://example.com/") -> {
+                val path = clean.removePrefix("https://example.com/")
+                "$activeBase/$path"
             }
             clean.startsWith("/") -> "$activeBase$clean"
             else -> clean
