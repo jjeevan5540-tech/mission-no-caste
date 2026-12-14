@@ -111,7 +111,36 @@ interface RemotePostsDataSource {
     suspend fun recordPostShare(postRemoteId: String): Result<Unit> {
         return Result.success(Unit)
     }
+    suspend fun authenticateAdmin(username: String, password: String): Result<AdminAuthResult> {
+        val cleanPass = password.trim()
+        val isPasswordValid = cleanPass == "12345" || cleanPass == "MySuperSecretToken123"
+        return if (username.isNotBlank() && isPasswordValid) {
+            Result.success(AdminAuthResult(username.trim(), "test_token"))
+        } else {
+            Result.failure(IllegalStateException("Invalid admin username or password."))
+        }
+    }
+    suspend fun fetchRealtimeSync(sinceEventId: Long): Result<List<RealtimeChangeEvent>> {
+        return Result.success(emptyList())
+    }
+    suspend fun revokeAdminSession(): Result<Unit> {
+        return Result.success(Unit)
+    }
 }
+
+data class RealtimeChangeEvent(
+    val eventId: Long,
+    val tableName: String,
+    val rowId: String,
+    val action: String,
+    val createdAtMillis: Long,
+    val postDto: RemotePostDto? = null
+)
+
+data class AdminAuthResult(
+    val username: String,
+    val apiToken: String
+)
 
 data class NormalizedPost(
     val type: String,

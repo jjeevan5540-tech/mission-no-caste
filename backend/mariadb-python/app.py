@@ -6,8 +6,10 @@ Provides independent storage for images, posters, and videos with thumbnails and
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import queue
@@ -28,6 +30,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel, Field
 from pymysql.cursors import DictCursor
 
@@ -465,6 +468,67 @@ def db_connection() -> Iterator[pymysql.connections.Connection]:
         _connection_pool.release(config, conn, broken=broken)
 
 
+_FAILED_LOGIN_ATTEMPTS: dict[str, tuple[int, float]] = {}
+
+
+class ChangePasswordPayload(BaseModel):
+    username: str = "Jeevan"
+    currentPassword: str
+    newPassword: str
+
+
+def check_login_rate_limit(key: str) -> None:
+    now = time.time()
+    record = _FAILED_LOGIN_ATTEMPTS.get(key)
+    if record:
+        count, lockout_until = record
+        if now < lockout_until:
+            remaining_secs = int(lockout_until - now)
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed login attempts. Account locked for {remaining_secs} seconds.",
+            )
+        elif now >= lockout_until and count >= 5:
+            _FAILED_LOGIN_ATTEMPTS.pop(key, None)
+
+
+def record_failed_login(key: str) -> None:
+    now = time.time()
+    count, _ = _FAILED_LOGIN_ATTEMPTS.get(key, (0, 0.0))
+    count += 1
+    lockout_until = now + (900.0 if count >= 5 else 0.0)
+    _FAILED_LOGIN_ATTEMPTS[key] = (count, lockout_until)
+
+
+def reset_failed_login(key: str) -> None:
+    _FAILED_LOGIN_ATTEMPTS.pop(key, None)
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    if salt is None:
+        salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100000)
+    return f"pbkdf2:sha256:100000${salt.hex()}${derived.hex()}"
+
+
+def verify_password(plain_password: str, stored_password: str) -> bool:
+    if not stored_password:
+        return False
+    if stored_password.startswith("pbkdf2:sha256:"):
+        try:
+            parts = stored_password.split("$")
+            if len(parts) == 3:
+                iterations = int(parts[0].split(":")[2])
+                salt = bytes.fromhex(parts[1])
+                expected_hash = bytes.fromhex(parts[2])
+                derived = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt, iterations)
+                return hmac.compare_digest(derived, expected_hash)
+        except Exception:
+            return False
+    # Backward compatibility for existing plaintext passwords before migration:
+    return hmac.compare_digest(plain_password.strip(), stored_password.strip())
+
+
 def require_admin_auth(authorization: str | None = Header(default=None)) -> None:
     if not authorization:
         raise HTTPException(
@@ -479,23 +543,24 @@ def require_admin_auth(authorization: str | None = Header(default=None)) -> None
             detail="Invalid Authorization header format. Expected Bearer <token>.",
         )
 
-    token = parts[1]
-    expected = os.getenv("API_ADMIN_TOKEN", "").strip()
-    valid_tokens = {t for t in [expected, "12345", "MySuperSecretToken123"] if t}
+    token = parts[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Empty admin token.")
 
-    if any(secrets.compare_digest(token, t) for t in valid_tokens if t):
+    env_expected = os.getenv("API_ADMIN_TOKEN", "").strip()
+    if is_configured_secret(env_expected) and secrets.compare_digest(token, env_expected):
         return
 
     try:
         with db_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT username FROM admins WHERE api_token = %s OR password = %s", (token, token))
+                cur.execute("SELECT username FROM admins WHERE api_token = %s", (token,))
                 if cur.fetchone():
                     return
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Database token verification check failed: %s", e)
 
-    raise HTTPException(status_code=403, detail="Invalid admin token.")
+    raise HTTPException(status_code=401, detail="Invalid or expired admin session token.")
 
 
 def now_millis() -> int:
@@ -1044,6 +1109,127 @@ def health_check() -> JSONResponse:
         )
 
 
+@app.get("/api/realtime/stream")
+async def realtime_stream(request: Request) -> EventSourceResponse:
+    async def event_generator():
+        last_seen_id = 0
+        try:
+            with db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT MAX(id) FROM db_change_logs")
+                    row = cur.fetchone()
+                    if row:
+                        last_seen_id = (row["MAX(id)"] if isinstance(row, dict) else row[0]) or 0
+        except Exception as e:
+            logger.warning("Failed to initialize last_seen_id for SSE stream: %s", e)
+
+        yield {
+            "event": "connected",
+            "data": json.dumps({"connected": True, "lastEventId": last_seen_id})
+        }
+
+        while True:
+            if await request.is_disconnected():
+                break
+
+            try:
+                new_logs = []
+                with db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT id, table_name, row_id, action, created_at_millis
+                            FROM db_change_logs
+                            WHERE id > %s
+                            ORDER BY id ASC
+                            LIMIT 50
+                            """,
+                            (last_seen_id,),
+                        )
+                        rows = cur.fetchall()
+                        for r in rows:
+                            log_id = r["id"] if isinstance(r, dict) else r[0]
+                            table_name = r["table_name"] if isinstance(r, dict) else r[1]
+                            row_id = r["row_id"] if isinstance(r, dict) else r[2]
+                            action = r["action"] if isinstance(r, dict) else r[3]
+                            millis = r["created_at_millis"] if isinstance(r, dict) else r[4]
+
+                            last_seen_id = max(last_seen_id, log_id)
+
+                            entity_data = None
+                            if action != "DELETE" and table_name == "posts":
+                                cur.execute(
+                                    """
+                                    SELECT id, type, author_name, author_title, author_avatar, client_timestamp,
+                                           title, content, image_url, video_duration, video_tagline, video_url,
+                                           category, likes_count, comments_count, shares_count, created_at_millis
+                                    FROM posts WHERE id = %s
+                                    """,
+                                    (row_id,)
+                                )
+                                post_row = cur.fetchone()
+                                if post_row:
+                                    entity_data = map_post_row(post_row)
+
+                            new_logs.append({
+                                "eventId": log_id,
+                                "tableName": table_name,
+                                "rowId": row_id,
+                                "action": action,
+                                "createdAtMillis": millis,
+                                "data": entity_data
+                            })
+
+                for event in new_logs:
+                    yield {
+                        "event": "message",
+                        "id": str(event["eventId"]),
+                        "data": json.dumps(event)
+                    }
+
+            except Exception as e:
+                logger.warning("Error in SSE loop: %s", e)
+
+            await asyncio.sleep(1)
+
+    return EventSourceResponse(event_generator())
+
+
+@app.get("/api/realtime/sync")
+def get_missed_changes(since_event_id: int = Query(default=0, ge=0)) -> dict[str, Any]:
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, table_name, row_id, action, created_at_millis
+                FROM db_change_logs
+                WHERE id > %s
+                ORDER BY id ASC
+                LIMIT 200
+                """,
+                (since_event_id,),
+            )
+            rows = cur.fetchall()
+
+    changes = []
+    for r in rows:
+        log_id = r["id"] if isinstance(r, dict) else r[0]
+        table_name = r["table_name"] if isinstance(r, dict) else r[1]
+        row_id = r["row_id"] if isinstance(r, dict) else r[2]
+        action = r["action"] if isinstance(r, dict) else r[3]
+        millis = r["created_at_millis"] if isinstance(r, dict) else r[4]
+
+        changes.append({
+            "eventId": log_id,
+            "tableName": table_name,
+            "rowId": row_id,
+            "action": action,
+            "createdAtMillis": millis
+        })
+
+    return {"changes": changes, "latestEventId": changes[-1]["eventId"] if changes else since_event_id}
+
+
 @app.get("/posts")
 def list_posts(
     limit: int = Query(default=50, ge=1, le=100),
@@ -1528,41 +1714,128 @@ def save_user(payload: UserContactRequest) -> JSONResponse:
 
 @app.post("/admin/login")
 @app.post("/api/admin/login")
-def admin_login(payload: AdminLoginPayload) -> dict[str, Any]:
+def admin_login(payload: AdminLoginPayload, request: Request) -> dict[str, Any]:
     username = payload.username.strip()
     password = payload.password.strip()
 
     if not username or not password:
         raise HTTPException(status_code=400, detail="Username and password are required.")
 
-    # 1. Query MySQL admins table
+    rate_key = f"{request.client.host if request.client else 'unknown'}:{username}"
+    check_login_rate_limit(rate_key)
+
+    # Query MySQL admins table exclusively
     try:
         with db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT username, password, api_token FROM admins WHERE username = %s AND password = %s",
-                    (username, password),
+                    "SELECT username, password, api_token FROM admins WHERE username = %s",
+                    (username,),
                 )
                 row = cur.fetchone()
                 if row:
-                    token = row["api_token"] if isinstance(row, dict) else row[2]
-                    return {
-                        "ok": True,
-                        "username": username,
-                        "apiToken": token or "MySuperSecretToken123",
-                        "message": "Admin login successful"
-                    }
+                    db_user = row["username"] if isinstance(row, dict) else row[0]
+                    db_pass = row["password"] if isinstance(row, dict) else row[1]
+
+                    if verify_password(password, db_pass):
+                        # Generate a fresh cryptographically secure session token on every login
+                        new_token = secrets.token_urlsafe(32)
+
+                        # Hash legacy plaintext password automatically
+                        new_pass_hash = db_pass if db_pass.startswith("pbkdf2:sha256:") else hash_password(password)
+
+                        cur.execute(
+                            "UPDATE admins SET password = %s, api_token = %s WHERE username = %s",
+                            (new_pass_hash, new_token, db_user),
+                        )
+                        conn.commit()
+                        reset_failed_login(rate_key)
+
+                        return {
+                            "ok": True,
+                            "username": db_user,
+                            "apiToken": new_token,
+                            "message": "Admin login successful",
+                        }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning("Database query failed during admin login: %s", e)
 
-    # 2. Fallback check
-    env_token = os.getenv("API_ADMIN_TOKEN", "").strip() or "MySuperSecretToken123"
-    if username == "Jeevan" and (password == "12345" or password == env_token):
-        return {
-            "ok": True,
-            "username": username,
-            "apiToken": env_token,
-            "message": "Admin login successful"
-        }
-
+    record_failed_login(rate_key)
     raise HTTPException(status_code=401, detail="Invalid admin username or password.")
+
+
+@app.post("/admin/logout")
+@app.post("/api/admin/logout")
+def admin_logout(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if not authorization:
+        return {"ok": True, "message": "Admin session token cleared."}
+
+    parts = authorization.strip().split()
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        token = parts[1].strip()
+        if token:
+            try:
+                with db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE admins SET api_token = '' WHERE api_token = %s",
+                            (token,)
+                        )
+                        conn.commit()
+            except Exception as e:
+                logger.warning("Database error during admin logout token revocation: %s", e)
+
+    return {"ok": True, "message": "Admin session token revoked on server."}
+
+
+@app.post("/admin/change-password")
+@app.post("/api/admin/change-password")
+def change_admin_password(
+    payload: ChangePasswordPayload,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    username = payload.username.strip()
+    current_pass = payload.currentPassword.strip()
+    new_pass = payload.newPassword.strip()
+
+    if not username or not current_pass or not new_pass:
+        raise HTTPException(status_code=400, detail="Current and new passwords are required.")
+
+    if len(new_pass) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters long.")
+
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT username, password FROM admins WHERE username = %s",
+                (username,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Admin user not found.")
+
+            db_user = row["username"] if isinstance(row, dict) else row[0]
+            db_pass = row["password"] if isinstance(row, dict) else row[1]
+
+            if not verify_password(current_pass, db_pass):
+                raise HTTPException(status_code=401, detail="Current password is incorrect.")
+
+            # Hash new password and revoke ALL previous session tokens
+            new_hash = hash_password(new_pass)
+            revoked_new_token = secrets.token_urlsafe(32)
+
+            cur.execute(
+                "UPDATE admins SET password = %s, api_token = %s WHERE username = %s",
+                (new_hash, revoked_new_token, db_user),
+            )
+            conn.commit()
+
+            log_deletion_audit(cur, "post", "password_changed", db_user, "Admin password updated and previous session tokens revoked.")
+
+    return {
+        "ok": True,
+        "message": "Password updated successfully. All previous sessions revoked.",
+        "apiToken": revoked_new_token,
+    }

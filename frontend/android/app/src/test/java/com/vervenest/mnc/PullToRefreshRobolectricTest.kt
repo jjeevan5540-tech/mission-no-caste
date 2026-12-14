@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -506,8 +507,10 @@ class PullToRefreshRobolectricTest {
         composeRule.onNodeWithTag("create_post_fab").assertDoesNotExist()
 
         // Valid admin credentials (Jeevan / 12345) unlock publish access
-        viewModel.adminInputName.value = "Jeevan"
-        viewModel.adminInputPassword.value = "12345"
+        composeRule.onNodeWithTag("admin_name_input").performTextClearance()
+        composeRule.onNodeWithTag("admin_name_input").performTextInput("Jeevan")
+        composeRule.onNodeWithTag("admin_password_input").performTextClearance()
+        composeRule.onNodeWithTag("admin_password_input").performTextInput("12345")
         composeRule.onNodeWithTag("admin_login_submit_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("admin_login_dialog").assertDoesNotExist()

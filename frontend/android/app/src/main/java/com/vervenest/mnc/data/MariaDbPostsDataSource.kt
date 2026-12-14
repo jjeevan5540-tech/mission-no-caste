@@ -18,7 +18,7 @@ import org.json.JSONObject
 
 data class MariaDbApiConfig(
     val baseUrl: String,
-    val apiKey: String = ""
+    var apiKey: String = ""
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
@@ -520,6 +520,132 @@ class MariaDbPostsDataSource(
         } catch (e: Exception) {
             logWarn("recordPostShare failed", e)
             Result.failure(e)
+        }
+    }
+
+    override suspend fun authenticateAdmin(
+        username: String,
+        password: String
+    ): Result<AdminAuthResult> = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim()
+        val cleanPass = password.trim()
+        if (cleanUser.isBlank() || cleanPass.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Username and password are required."))
+        }
+        if (!config.isValid) {
+            return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
+        }
+
+        try {
+            val endpoint = "${config.normalizedBaseUrl}/admin/login"
+            val payload = JSONObject().apply {
+                put("username", cleanUser)
+                put("password", cleanPass)
+            }.toString()
+
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errDetail = extractApiError(response.code, bodyStr)
+                    return@withContext Result.failure(IllegalStateException(errDetail))
+                }
+
+                val json = JSONObject(bodyStr)
+                val token = json.optString("apiToken", "").ifBlank {
+                    json.optString("api_token", "")
+                }
+                val returnedUser = json.optString("username", cleanUser)
+
+                if (token.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Server response missing session token."))
+                }
+
+                config.apiKey = token
+                Result.success(AdminAuthResult(username = returnedUser, apiToken = token))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("authenticateAdmin failed", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchRealtimeSync(sinceEventId: Long): Result<List<RealtimeChangeEvent>> = withContext(Dispatchers.IO) {
+        if (!config.isValid) {
+            return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
+        }
+        try {
+            val endpoint = "${config.normalizedBaseUrl}/api/realtime/sync?since_event_id=$sinceEventId"
+            val request = Request.Builder()
+                .url(endpoint)
+                .withCommonHeaders()
+                .get()
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(extractApiError(response.code, bodyStr)))
+                }
+
+                val json = JSONObject(bodyStr)
+                val changesArray = json.optJSONArray("changes") ?: JSONArray()
+                val events = buildList {
+                    for (i in 0 until changesArray.length()) {
+                        val item = changesArray.optJSONObject(i) ?: continue
+                        val eventId = item.optLong("eventId", 0L)
+                        val tableName = item.optString("tableName", "")
+                        val rowId = item.optString("rowId", "")
+                        val action = item.optString("action", "")
+                        val millis = item.optLong("createdAtMillis", 0L)
+                        val postObj = item.optJSONObject("data")
+                        val postDto = if (postObj != null) parsePostJson(postObj) else null
+                        if (rowId.isNotBlank()) {
+                            add(RealtimeChangeEvent(eventId, tableName, rowId, action, millis, postDto))
+                        }
+                    }
+                }
+                Result.success(events)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("fetchRealtimeSync failed", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun revokeAdminSession(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!config.isValid || !config.hasApiKey) {
+            config.apiKey = ""
+            return@withContext Result.success(Unit)
+        }
+        try {
+            val endpoint = "${config.normalizedBaseUrl}/admin/logout"
+            val request = Request.Builder()
+                .url(endpoint)
+                .withCommonHeaders(includeAdminAuth = true)
+                .post("".toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { _ ->
+                config.apiKey = ""
+                Result.success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            config.apiKey = ""
+            logWarn("revokeAdminSession failed", e)
+            Result.success(Unit)
         }
     }
 

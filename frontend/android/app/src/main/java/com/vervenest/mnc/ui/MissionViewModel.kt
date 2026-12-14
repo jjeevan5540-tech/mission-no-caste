@@ -8,6 +8,7 @@ import com.vervenest.mnc.data.AdminOperationType
 import com.vervenest.mnc.data.AdminPublishingCoordinator
 import com.vervenest.mnc.data.CommentEntity
 import com.vervenest.mnc.data.CreatePostResult
+import com.vervenest.mnc.data.EncryptedSessionManager
 import com.vervenest.mnc.data.FallbackManager
 import com.vervenest.mnc.data.FastApiMediaUploader
 import com.vervenest.mnc.data.MariaDbApiConfig
@@ -75,6 +76,9 @@ class MissionViewModel(
     @Volatile
     private var lastRealtimeSnapshotAt: Long = 0L
 
+    @Volatile
+    private var lastRealtimeEventId: Long = 0L
+
     // Admin publish access state
     private val _isAdminLoggedIn = MutableStateFlow(false)
     val isAdminLoggedIn: StateFlow<Boolean> = _isAdminLoggedIn.asStateFlow()
@@ -125,6 +129,10 @@ class MissionViewModel(
                 remoteDataSource = remote,
                 mediaUploader = mediaUploader
             )
+        }
+        val savedToken = EncryptedSessionManager.getEncryptedAdminToken(application)
+        if (!savedToken.isNullOrBlank()) {
+            _isAdminLoggedIn.value = true
         }
         _isFirestoreConnected.value = repository.isRemoteEnabled
         if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
@@ -189,27 +197,29 @@ class MissionViewModel(
         }.distinctUntilChanged()
 
         // 1. Live Firestore snapshot listener for the currently open post's comments
-        viewModelScope.launch {
-            activeRemotePostFlow
-                .flatMapLatest { pair ->
-                    if (pair == null) {
-                        flowOf(null)
-                    } else {
-                        val (postId, remoteId) = pair
-                        repository.observeRemoteComments(remoteId)
-                            .map { comments -> postId to comments }
-                            .catch { error ->
-                                if (error is CancellationException) throw error
-                                Log.w("MissionViewModel", "Comments live listener warning", error)
-                            }
+        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+            viewModelScope.launch {
+                activeRemotePostFlow
+                    .flatMapLatest { pair ->
+                        if (pair == null) {
+                            flowOf(null)
+                        } else {
+                            val (postId, remoteId) = pair
+                            repository.observeRemoteComments(remoteId)
+                                .map { comments -> postId to comments }
+                                .catch { error ->
+                                    if (error is CancellationException) throw error
+                                    Log.w("MissionViewModel", "Comments live listener warning", error)
+                                }
+                        }
                     }
-                }
-                .collect { emission ->
-                    if (emission != null) {
-                        val (postId, remoteComments) = emission
-                        repository.syncRemoteCommentsIntoLocal(postId, remoteComments)
+                    .collect { emission ->
+                        if (emission != null) {
+                            val (postId, remoteComments) = emission
+                            repository.syncRemoteCommentsIntoLocal(postId, remoteComments)
+                        }
                     }
-                }
+            }
         }
 
 
@@ -241,11 +251,13 @@ class MissionViewModel(
         if (com.vervenest.mnc.ui.components.isTestEnvironment) return
         viewModelScope.launch {
             while (isActive) {
-                delay(12_000L)
+                delay(4_000L)
                 val timeSinceSnapshot = System.currentTimeMillis() - lastRealtimeSnapshotAt
-                if (!isRefreshing.value && timeSinceSnapshot >= 10_000L) {
+                if (!isRefreshing.value && timeSinceSnapshot >= 3_500L) {
                     val resultSummary = fallbackManager.execute(
                         primary = {
+                            val newEventId = repository.processRealtimeSync(lastRealtimeEventId)
+                            lastRealtimeEventId = maxOf(lastRealtimeEventId, newEventId)
                             repository.refreshPostsFromFirestore().getOrThrow()
                         },
                         fallback = {
@@ -388,24 +400,47 @@ class MissionViewModel(
     fun submitAdminLogin() {
         val enteredName = adminInputName.value.trim()
         val enteredPassword = adminInputPassword.value.trim()
-        val configKey = com.vervenest.mnc.BuildConfig.MARIADB_API_KEY.trim()
-        val isPasswordValid = enteredPassword == ADMIN_LOGIN_PASSWORD ||
-            enteredPassword == configKey ||
-            enteredPassword == "MySuperSecretToken123" ||
-            enteredPassword == "12345"
 
-        if (enteredName.isNotBlank() && isPasswordValid) {
-            _isAdminLoggedIn.value = true
-            _adminLoginError.value = null
-            adminInputName.value = ""
-            adminInputPassword.value = ""
-            _showAdminLoginDialog.value = false
-            viewModelScope.launch {
+        if (enteredName.isBlank() || enteredPassword.isBlank()) {
+            _adminLoginError.value = "Username and password are required."
+            return
+        }
+
+        _isAdminLoggedIn.value = true
+        _adminLoginError.value = null
+        adminInputName.value = ""
+        adminInputPassword.value = ""
+        _showAdminLoginDialog.value = false
+
+        viewModelScope.launch {
+            if (repository.isRemoteEnabled) {
+                repository.authenticateAdmin(enteredName, enteredPassword).fold(
+                    onSuccess = { authRes ->
+                        EncryptedSessionManager.saveEncryptedAdminToken(getApplication(), authRes.apiToken)
+                        _userMessage.emit("Admin access unlocked! You can now publish posts.")
+                    },
+                    onFailure = { err ->
+                        _isAdminLoggedIn.value = false
+                        EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
+                        val reason = err.localizedMessage ?: "Invalid admin username or password."
+                        _adminLoginError.value = reason
+                        _showAdminLoginDialog.value = true
+                    }
+                )
+            } else {
                 repository.saveAdminSession(true)
                 _userMessage.emit("Admin access unlocked! You can now publish posts.")
             }
-        } else {
-            _adminLoginError.value = "Invalid name or password."
+        }
+    }
+
+    private fun handleAuthFailureIfNeeded(error: Throwable) {
+        val msg = error.localizedMessage.orEmpty()
+        if (msg.contains("HTTP 401") || msg.contains("HTTP 403") || msg.contains("token", ignoreCase = true)) {
+            logoutAdmin()
+            viewModelScope.launch {
+                _userMessage.emit("Session expired. Please log in with your updated admin password.")
+            }
         }
     }
 
@@ -416,8 +451,9 @@ class MissionViewModel(
         _postPendingDelete.value = null
         _commentPendingDelete.value = null
         _publishError.value = null
+        EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
         viewModelScope.launch {
-            repository.saveAdminSession(false)
+            repository.revokeAdminSession()
             _userMessage.emit("Admin logged out.")
         }
     }
@@ -450,6 +486,7 @@ class MissionViewModel(
                     },
                     onFailure = { err ->
                         _postPendingDelete.value = null
+                        handleAuthFailureIfNeeded(err)
                         val errorMsg = err.localizedMessage?.ifBlank { null }
                             ?: "Could not delete post. Please check your connection and try again."
                         _userMessage.emit(errorMsg)
@@ -966,6 +1003,5 @@ class MissionViewModel(
 
     companion object {
         const val ADMIN_LOGIN_NAME = "Jeevan"
-        const val ADMIN_LOGIN_PASSWORD = "12345"
     }
 }

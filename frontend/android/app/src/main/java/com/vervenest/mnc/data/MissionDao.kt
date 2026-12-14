@@ -46,6 +46,12 @@ interface MissionDao {
     @Query("DELETE FROM posts WHERE id = :postId")
     suspend fun deletePostById(postId: Long)
 
+    @Query("DELETE FROM posts WHERE remoteId = :remoteId")
+    suspend fun deletePostByRemoteId(remoteId: String)
+
+    @Query("DELETE FROM comments WHERE remoteId = :remoteId")
+    suspend fun deleteCommentByRemoteId(remoteId: String)
+
     @Query("DELETE FROM comments WHERE postId = :postId")
     suspend fun deleteCommentsForPost(postId: Long)
 

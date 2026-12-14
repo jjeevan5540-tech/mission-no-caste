@@ -335,6 +335,24 @@ class MissionRepository(
         dao.saveUserSession(session)
     }
 
+    suspend fun authenticateAdmin(username: String, password: String): Result<AdminAuthResult> = withContext(Dispatchers.IO) {
+        val remote = remoteDataSource
+        if (remote == null) {
+            return@withContext Result.failure(IllegalStateException("Remote backend server is not connected."))
+        }
+        val result = remote.authenticateAdmin(username, password)
+        result.onSuccess {
+            saveAdminSession(true)
+        }
+        result
+    }
+
+    suspend fun revokeAdminSession(): Result<Unit> = withContext(Dispatchers.IO) {
+        saveAdminSession(false)
+        val remote = remoteDataSource ?: return@withContext Result.success(Unit)
+        remote.revokeAdminSession()
+    }
+
     suspend fun submitComment(
         postId: Long,
         authorName: String,
@@ -440,6 +458,56 @@ class MissionRepository(
             dao.deletePostById(post.id)
         }
         Result.success(Unit)
+    }
+
+    suspend fun deletePostByRemoteId(remoteId: String) = withContext(Dispatchers.IO) {
+        val cleanId = remoteId.removePrefix("pending:").trim()
+        if (cleanId.isNotBlank()) {
+            syncMutex.withLock {
+                val post = dao.getPostByRemoteId(cleanId)
+                if (post != null) {
+                    dao.deleteCommentsForPost(post.id)
+                    dao.deletePostById(post.id)
+                } else {
+                    dao.deletePostByRemoteId(cleanId)
+                }
+            }
+        }
+    }
+
+    suspend fun deleteCommentByRemoteId(remoteId: String) = withContext(Dispatchers.IO) {
+        val cleanId = remoteId.removePrefix("pending:").trim()
+        if (cleanId.isNotBlank()) {
+            syncMutex.withLock {
+                val comment = dao.getCommentByRemoteId(cleanId)
+                if (comment != null) {
+                    val remainingCount = (dao.getCommentCountForPost(comment.postId) - 1).coerceAtLeast(0)
+                    dao.deleteCommentByRemoteId(cleanId)
+                    dao.updatePostCommentsCount(comment.postId, remainingCount)
+                } else {
+                    dao.deleteCommentByRemoteId(cleanId)
+                }
+            }
+        }
+    }
+
+    suspend fun processRealtimeSync(lastEventId: Long): Long = withContext(Dispatchers.IO) {
+        val remote = remoteDataSource ?: return@withContext lastEventId
+        val res = remote.fetchRealtimeSync(lastEventId).getOrNull() ?: return@withContext lastEventId
+        var highestId = lastEventId
+        for (event in res) {
+            highestId = maxOf(highestId, event.eventId)
+            if (event.action == "DELETE") {
+                if (event.tableName == "posts") {
+                    deletePostByRemoteId(event.rowId)
+                } else if (event.tableName == "comments") {
+                    deleteCommentByRemoteId(event.rowId)
+                }
+            } else if (event.postDto != null) {
+                syncRemotePostsIntoLocal(listOf(event.postDto), removeMissingRemotePosts = false)
+            }
+        }
+        highestId
     }
 
     suspend fun toggleCommentLike(comment: CommentEntity): Result<Unit> = withContext(Dispatchers.IO) {

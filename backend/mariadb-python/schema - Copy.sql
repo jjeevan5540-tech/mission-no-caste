@@ -170,6 +170,23 @@ CREATE TABLE IF NOT EXISTS `notifications` (
   KEY `idx_notif_phone_created` (`user_phone`, `created_at_millis`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `db_change_logs`
+--
+
+CREATE TABLE IF NOT EXISTS `db_change_logs` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `table_name` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `row_id` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `action` enum('INSERT','UPDATE','DELETE') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_at_millis` bigint(20) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_change_logs_id` (`id`),
+  KEY `idx_change_logs_millis` (`created_at_millis`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 COMMIT;
 SET FOREIGN_KEY_CHECKS = 1;
 
