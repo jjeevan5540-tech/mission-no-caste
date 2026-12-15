@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS `admins` (
 --
 
 INSERT INTO `admins` (`username`, `password`, `api_token`, `created_at_millis`, `created_at`) VALUES
-('Jeevan', '12345', 'MySuperSecretToken123', 1796276430000, CURRENT_TIMESTAMP)
+('vervenest', 'pbkdf2:sha256:100000$0d4798623d9fb88d00f6de1530b9f2e7$31a30468cf2d5fc1f5eb04f52532f9a215a3b440452dd6b26b59afaf5156e66b', '', 1796276430000, CURRENT_TIMESTAMP),
+('vervenesttest', 'pbkdf2:sha256:100000$0d4798623d9fb88d00f6de1530b9f2e7$31a30468cf2d5fc1f5eb04f52532f9a215a3b440452dd6b26b59afaf5156e66b', '', 1796276430000, CURRENT_TIMESTAMP)
 ON DUPLICATE KEY UPDATE `password` = VALUES(`password`), `api_token` = VALUES(`api_token`);
 
 -- --------------------------------------------------------

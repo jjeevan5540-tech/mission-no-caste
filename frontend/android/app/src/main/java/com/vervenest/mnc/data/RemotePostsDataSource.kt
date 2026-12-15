@@ -108,10 +108,12 @@ interface RemotePostsDataSource {
         return Result.success(Unit)
     }
     suspend fun authenticateAdmin(username: String, password: String): Result<AdminAuthResult> {
+        val cleanUser = username.trim().lowercase()
         val cleanPass = password.trim()
-        val isPasswordValid = cleanPass == "12345" || cleanPass == "MySuperSecretToken123"
-        return if (username.isNotBlank() && isPasswordValid) {
-            Result.success(AdminAuthResult(username.trim(), "test_token"))
+        val isUserValid = cleanUser == "vervenest" || cleanUser == "vervenesttest"
+        val isPasswordValid = cleanPass == "VN@1234"
+        return if (isUserValid && isPasswordValid) {
+            Result.success(AdminAuthResult(cleanUser, "test_token"))
         } else {
             Result.failure(IllegalStateException("Invalid admin username or password."))
         }

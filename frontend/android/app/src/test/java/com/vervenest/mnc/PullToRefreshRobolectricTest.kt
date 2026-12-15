@@ -506,11 +506,11 @@ class PullToRefreshRobolectricTest {
         composeRule.onNodeWithTag("admin_login_error").assertIsDisplayed()
         composeRule.onNodeWithTag("create_post_fab").assertDoesNotExist()
 
-        // Valid admin credentials (Jeevan / 12345) unlock publish access
+        // Valid admin credentials (vervenest / VN@1234) unlock publish access
         composeRule.onNodeWithTag("admin_name_input").performTextClearance()
-        composeRule.onNodeWithTag("admin_name_input").performTextInput("Jeevan")
+        composeRule.onNodeWithTag("admin_name_input").performTextInput("vervenest")
         composeRule.onNodeWithTag("admin_password_input").performTextClearance()
-        composeRule.onNodeWithTag("admin_password_input").performTextInput("12345")
+        composeRule.onNodeWithTag("admin_password_input").performTextInput("VN@1234")
         composeRule.onNodeWithTag("admin_login_submit_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("admin_login_dialog").assertDoesNotExist()
@@ -749,11 +749,13 @@ class PullToRefreshRobolectricTest {
         // Before admin login, delete button is hidden
         composeRule.onNodeWithTag("delete_post_button_$localPostId").assertDoesNotExist()
 
-        // Log in as Admin (Jeevan / 12345)
+        // Log in as Admin (vervenest / VN@1234)
         composeRule.onNodeWithTag("admin_login_button").performClick()
         composeRule.waitForIdle()
-        viewModel.adminInputName.value = "Jeevan"
-        viewModel.adminInputPassword.value = "12345"
+        composeRule.onNodeWithTag("admin_name_input").performTextClearance()
+        composeRule.onNodeWithTag("admin_name_input").performTextInput("vervenest")
+        composeRule.onNodeWithTag("admin_password_input").performTextClearance()
+        composeRule.onNodeWithTag("admin_password_input").performTextInput("VN@1234")
         composeRule.onNodeWithTag("admin_login_submit_button").performClick()
         composeRule.waitForIdle()
 
@@ -877,11 +879,13 @@ class PullToRefreshRobolectricTest {
         composeRule.onNodeWithTag("close_expanded_post_button").performClick()
         composeRule.waitForIdle()
 
-        // Log in as Admin (Jeevan / 12345) — no citizen verification details entered!
+        // Log in as Admin (vervenest / VN@1234) — no citizen verification details entered!
         composeRule.onNodeWithTag("admin_login_button").performClick()
         composeRule.waitForIdle()
-        viewModel.adminInputName.value = "Jeevan"
-        viewModel.adminInputPassword.value = "12345"
+        composeRule.onNodeWithTag("admin_name_input").performTextClearance()
+        composeRule.onNodeWithTag("admin_name_input").performTextInput("vervenest")
+        composeRule.onNodeWithTag("admin_password_input").performTextClearance()
+        composeRule.onNodeWithTag("admin_password_input").performTextInput("VN@1234")
         composeRule.onNodeWithTag("admin_login_submit_button").performClick()
         composeRule.waitForIdle()
 
@@ -903,7 +907,7 @@ class PullToRefreshRobolectricTest {
 
         // Verification dialog must NOT have opened
         assertFalse(viewModel.showVerificationDialog.value)
-        assertTrue(viewModel.currentComments.value.any { it.authorName == "Jeevan" && it.commentText == "Official admin clarification" })
+        assertTrue(viewModel.currentComments.value.any { it.authorName == "vervenest" && it.commentText == "Official admin clarification" })
 
         // Admin can directly delete any comment
         composeRule.onNodeWithTag("delete_comment_button_${existingComment.id}").performScrollTo().assertIsDisplayed().performClick()

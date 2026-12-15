@@ -422,7 +422,7 @@ fun MissionDashboardScreen(
         }
 
 
-        // Admin Login Dialog (Name: Jeevan, Password: 12345 unlocks publishing)
+        // Admin Login Dialog (Name: vervenest / vervenesttest)
         if (showAdminLoginDialog) {
             AdminLoginDialog(
                 isAdminLoggedIn = isAdminLoggedIn,
