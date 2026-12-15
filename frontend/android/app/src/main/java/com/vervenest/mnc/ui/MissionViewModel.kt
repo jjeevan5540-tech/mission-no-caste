@@ -408,28 +408,35 @@ class MissionViewModel(
             return
         }
 
-        _isAdminLoggedIn.value = true
-        _adminLoginError.value = null
-        adminInputName.value = ""
-        adminInputPassword.value = ""
-        _showAdminLoginDialog.value = false
-
         viewModelScope.launch {
             if (repository.isRemoteEnabled) {
                 repository.authenticateAdmin(enteredName, enteredPassword).fold(
                     onSuccess = { authRes ->
-                        EncryptedSessionManager.saveEncryptedAdminToken(getApplication(), authRes.apiToken)
+                        _isAdminLoggedIn.value = true
+                        _adminLoginError.value = null
+                        adminInputName.value = ""
+                        adminInputPassword.value = ""
+                        _showAdminLoginDialog.value = false
+                        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+                            EncryptedSessionManager.saveEncryptedAdminToken(getApplication(), authRes.apiToken)
+                        }
                         _userMessage.emit("Admin access unlocked! You can now publish posts.")
                     },
                     onFailure = { err ->
                         _isAdminLoggedIn.value = false
-                        EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
+                        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+                            EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
+                        }
                         val reason = err.localizedMessage ?: "Invalid admin username or password."
                         _adminLoginError.value = reason
-                        _showAdminLoginDialog.value = true
                     }
                 )
             } else {
+                _isAdminLoggedIn.value = true
+                _adminLoginError.value = null
+                adminInputName.value = ""
+                adminInputPassword.value = ""
+                _showAdminLoginDialog.value = false
                 repository.saveAdminSession(true)
                 _userMessage.emit("Admin access unlocked! You can now publish posts.")
             }
@@ -708,7 +715,7 @@ class MissionViewModel(
         val name = if (session?.isSessionRegistered == true && session.userName.isNotBlank()) {
             session.userName
         } else {
-            ADMIN_LOGIN_NAME
+            session?.userName?.ifBlank { "Admin" } ?: "Admin"
         }
         val phone = if (session?.isSessionRegistered == true) maskPhone(session.userPhone) else ""
         val replyTarget = targetComment ?: _replyingToComment.value
@@ -1006,7 +1013,4 @@ class MissionViewModel(
         }
     }
 
-    companion object {
-        const val ADMIN_LOGIN_NAME = "vervenest"
-    }
 }

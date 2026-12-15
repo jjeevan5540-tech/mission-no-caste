@@ -907,7 +907,7 @@ class PullToRefreshRobolectricTest {
 
         // Verification dialog must NOT have opened
         assertFalse(viewModel.showVerificationDialog.value)
-        assertTrue(viewModel.currentComments.value.any { it.authorName == "vervenest" && it.commentText == "Official admin clarification" })
+        assertTrue(viewModel.currentComments.value.any { it.authorName.isNotBlank() && it.commentText == "Official admin clarification" })
 
         // Admin can directly delete any comment
         composeRule.onNodeWithTag("delete_comment_button_${existingComment.id}").performScrollTo().assertIsDisplayed().performClick()

@@ -117,7 +117,7 @@ fun ExpandedPostDialog(
     val activeCommenterName = remember(userSession, isAdminLoggedIn) {
         when {
             userSession?.isSessionRegistered == true && userSession.userName.isNotBlank() -> userSession.userName
-            isAdminLoggedIn -> "vervenest"
+            isAdminLoggedIn -> userSession?.userName?.ifBlank { "Admin" } ?: "Admin"
             else -> ""
         }
     }

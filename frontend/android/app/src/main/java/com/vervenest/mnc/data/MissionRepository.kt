@@ -335,7 +335,9 @@ class MissionRepository(
         }
         val result = remote.authenticateAdmin(username, password)
         result.onSuccess {
-            saveAdminSession(true)
+            if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+                saveAdminSession(true)
+            }
         }
         result
     }

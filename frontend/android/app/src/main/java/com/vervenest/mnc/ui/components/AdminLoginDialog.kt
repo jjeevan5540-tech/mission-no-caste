@@ -154,8 +154,9 @@ fun AdminLoginDialog(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
+                        val displayName = adminName.trim().ifBlank { "Admin" }
                         Text(
-                            text = "Publish access is unlocked for Jeevan.",
+                            text = "Publish access is unlocked for $displayName.",
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
