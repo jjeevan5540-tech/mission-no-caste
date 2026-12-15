@@ -91,11 +91,11 @@ class MariaDbPostsDataSource(
      * REST backends do not push snapshots over gRPC; live updates are handled by the ViewModel's
      * periodic server refresh loop and pull-to-refresh.
      */
-    override fun observeLatestPosts(limit: Long): Flow<List<FirestorePostDto>> = emptyFlow()
+    override fun observeLatestPosts(limit: Long): Flow<List<RemotePostDto>> = emptyFlow()
 
-    override fun observeCommentsForPost(postRemoteId: String, limit: Long): Flow<List<FirestoreCommentDto>> = emptyFlow()
+    override fun observeCommentsForPost(postRemoteId: String, limit: Long): Flow<List<RemoteCommentDto>> = emptyFlow()
 
-    override suspend fun fetchLatestPostsFromServer(limit: Long): Result<List<FirestorePostDto>> =
+    override suspend fun fetchLatestPostsFromServer(limit: Long): Result<List<RemotePostDto>> =
         withContext(Dispatchers.IO) {
             if (!config.isValid) {
                 return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
@@ -140,7 +140,7 @@ class MariaDbPostsDataSource(
             return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
         }
         try {
-            val normalized = NormalizedFirestorePost.fromPost(post)
+            val normalized = NormalizedPost.fromPost(post)
             val payload = JSONObject().apply {
                 put("type", normalized.type)
                 put("authorName", normalized.authorName)
@@ -323,7 +323,7 @@ class MariaDbPostsDataSource(
     override suspend fun fetchCommentsForPost(
         postRemoteId: String,
         limit: Long
-    ): Result<List<FirestoreCommentDto>> = withContext(Dispatchers.IO) {
+    ): Result<List<RemoteCommentDto>> = withContext(Dispatchers.IO) {
         val cleanPostId = postRemoteId.removePrefix("pending:").trim()
         if (cleanPostId.isBlank()) return@withContext Result.success(emptyList())
         if (!config.isValid) {
@@ -672,10 +672,10 @@ class MariaDbPostsDataSource(
         }
     }
 
-    private fun parsePostJson(obj: JSONObject): FirestorePostDto? {
+    private fun parsePostJson(obj: JSONObject): RemotePostDto? {
         val id = obj.optString("id", "").trim()
         if (id.isBlank()) return null
-        return FirestorePostDto(
+        return RemotePostDto(
             id = id,
             type = obj.optString("type", "POST").ifBlank { "POST" },
             authorName = obj.optString("authorName", ""),
@@ -696,10 +696,10 @@ class MariaDbPostsDataSource(
         )
     }
 
-    private fun parseCommentJson(obj: JSONObject, postRemoteId: String): FirestoreCommentDto? {
+    private fun parseCommentJson(obj: JSONObject, postRemoteId: String): RemoteCommentDto? {
         val id = obj.optString("id", "").trim()
         if (id.isBlank()) return null
-        return FirestoreCommentDto(
+        return RemoteCommentDto(
             id = id,
             postRemoteId = postRemoteId,
             authorName = obj.optString("authorName", "").ifBlank { "Community" },

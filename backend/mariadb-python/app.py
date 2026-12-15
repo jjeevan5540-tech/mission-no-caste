@@ -292,11 +292,6 @@ class UserContactRequest(BaseModel):
     phoneNumber: str = ""
 
 
-class FcmTokenRequest(BaseModel):
-    phoneNumber: str = ""
-    fcmToken: str
-
-
 class AdminLoginPayload(BaseModel):
     username: str
     password: str

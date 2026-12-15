@@ -39,7 +39,6 @@ fun isLocalOrDirectVideo(url: String): Boolean {
         clean.startsWith("file://") ||
         clean.startsWith("/") ||
         clean.contains("res.cloudinary.com") ||
-        clean.contains("firebasestorage.googleapis.com") ||
         clean.contains("storage.googleapis.com") ||
         directVideoExtensions.any { ext ->
             clean.endsWith(ext) || clean.contains("$ext?") || clean.contains("$ext%")

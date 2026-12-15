@@ -417,8 +417,8 @@ class ComposerAndUploadRobolectricTest {
         var publishedPost: PostEntity? = null
         val progressEvents = mutableListOf<Float>()
         val fakeRemote = object : com.vervenest.mnc.data.RemotePostsDataSource {
-            override fun observeLatestPosts(limit: Long) = kotlinx.coroutines.flow.MutableSharedFlow<List<com.vervenest.mnc.data.FirestorePostDto>>()
-            override suspend fun fetchLatestPostsFromServer(limit: Long) = Result.success(emptyList<com.vervenest.mnc.data.FirestorePostDto>())
+            override fun observeLatestPosts(limit: Long) = kotlinx.coroutines.flow.MutableSharedFlow<List<com.vervenest.mnc.data.RemotePostDto>>()
+            override suspend fun fetchLatestPostsFromServer(limit: Long) = Result.success(emptyList<com.vervenest.mnc.data.RemotePostDto>())
             override suspend fun publishPost(post: PostEntity): Result<String> {
                 publishedPost = post
                 return Result.success("remote_fastapi_post_1")
@@ -490,8 +490,8 @@ class ComposerAndUploadRobolectricTest {
 
         val publishedRemotePosts = mutableListOf<PostEntity>()
         val fakeRemote = object : com.vervenest.mnc.data.RemotePostsDataSource {
-            override fun observeLatestPosts(limit: Long) = kotlinx.coroutines.flow.MutableSharedFlow<List<com.vervenest.mnc.data.FirestorePostDto>>()
-            override suspend fun fetchLatestPostsFromServer(limit: Long) = Result.success(emptyList<com.vervenest.mnc.data.FirestorePostDto>())
+            override fun observeLatestPosts(limit: Long) = kotlinx.coroutines.flow.MutableSharedFlow<List<com.vervenest.mnc.data.RemotePostDto>>()
+            override suspend fun fetchLatestPostsFromServer(limit: Long) = Result.success(emptyList<com.vervenest.mnc.data.RemotePostDto>())
             override suspend fun publishPost(post: PostEntity): Result<String> {
                 publishedRemotePosts.add(post)
                 return Result.success("remote_post_${publishedRemotePosts.size}")

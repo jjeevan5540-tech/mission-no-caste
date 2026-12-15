@@ -16,8 +16,6 @@ data class RemoteRefreshSummary(
     val pendingUploadError: String? = null
 )
 
-typealias FirestoreRefreshSummary = RemoteRefreshSummary
-
 class MissionRepository(
     private val dao: MissionDao,
     private val remoteDataSource: RemotePostsDataSource? = null,
@@ -26,9 +24,6 @@ class MissionRepository(
 
     val isRemoteEnabled: Boolean
         get() = remoteDataSource != null
-
-    val isFirestoreEnabled: Boolean
-        get() = isRemoteEnabled
 
     private val syncMutex = Mutex()
     private val commentsSyncMutex = Mutex()
@@ -193,8 +188,6 @@ class MissionRepository(
             Result.failure(e)
         }
     }
-
-    suspend fun refreshPostsFromFirestore(): Result<RemoteRefreshSummary> = refreshPostsFromRemote()
 
     suspend fun syncRemotePostsIntoLocal(
         remotePosts: List<RemotePostDto>,

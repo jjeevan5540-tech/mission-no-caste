@@ -21,7 +21,7 @@ import com.vervenest.mnc.data.RemotePostDto
 import com.vervenest.mnc.data.RemoteCommentDto
 import com.vervenest.mnc.data.MissionDatabase
 import com.vervenest.mnc.data.MissionRepository
-import com.vervenest.mnc.data.NormalizedFirestorePost
+import com.vervenest.mnc.data.NormalizedPost
 import com.vervenest.mnc.data.PostEntity
 import com.vervenest.mnc.data.RemoteFetchResult
 import com.vervenest.mnc.data.RemotePostsDataSource
@@ -177,7 +177,7 @@ class PullToRefreshRobolectricTest {
             imageUrl = "file:///data/user/0/com.vervenest.MNC/files/poster_abc.jpg",
             category = ""
         )
-        val normalized = NormalizedFirestorePost.fromPost(mediaOnlyPost)
+        val normalized = NormalizedPost.fromPost(mediaOnlyPost)
         assertTrue(normalized.authorName.isNotEmpty())
         assertTrue(normalized.title.isNotEmpty())
         assertTrue(normalized.content.isNotEmpty())
@@ -213,7 +213,7 @@ class PullToRefreshRobolectricTest {
             )
         )
 
-        val firstRefresh = repository.refreshPostsFromFirestore()
+        val firstRefresh = repository.refreshPostsFromRemote()
         assertTrue(firstRefresh.isSuccess)
         assertEquals(2, firstRefresh.getOrNull()?.totalFetched)
         assertEquals(2, firstRefresh.getOrNull()?.newPostsAdded)
@@ -226,7 +226,7 @@ class PullToRefreshRobolectricTest {
         fakeRemote.serverPosts = fakeRemote.serverPosts.map {
             if (it.id == "doc_2") it.copy(likesCount = 20L) else it
         }
-        val secondRefresh = repository.refreshPostsFromFirestore()
+        val secondRefresh = repository.refreshPostsFromRemote()
         assertTrue(secondRefresh.isSuccess)
         assertEquals(2, secondRefresh.getOrNull()?.totalFetched)
         assertEquals(0, secondRefresh.getOrNull()?.newPostsAdded)
@@ -319,13 +319,13 @@ class PullToRefreshRobolectricTest {
             remoteDataSource = fakeRemote
         )
 
-        val firstRefresh = repository.refreshPostsFromFirestore()
+        val firstRefresh = repository.refreshPostsFromRemote()
         assertTrue(firstRefresh.isSuccess)
         assertEquals(2, repository.allPosts.first().size)
 
         // Simulate doc_1 deleted on Firestore server
         fakeRemote.serverPosts = fakeRemote.serverPosts.filterNot { it.id == "doc_1" }
-        val secondRefresh = repository.refreshPostsFromFirestore()
+        val secondRefresh = repository.refreshPostsFromRemote()
         assertTrue(secondRefresh.isSuccess)
 
         val remaining = repository.allPosts.first()
@@ -347,7 +347,7 @@ class PullToRefreshRobolectricTest {
             remoteDataSource = failingRemote
         )
 
-        val result = repository.refreshPostsFromFirestore()
+        val result = repository.refreshPostsFromRemote()
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message?.contains("UNAVAILABLE") == true)
     }
@@ -421,7 +421,7 @@ class PullToRefreshRobolectricTest {
             allowDuplicate = false
         )
         assertTrue(first is CreatePostResult.Created)
-        assertTrue((first as CreatePostResult.Created).syncedToFirestore)
+        assertTrue((first as CreatePostResult.Created).syncedToRemote)
         assertEquals(1, fakeRemote.serverPosts.size)
 
         // Attempt identical duplicate with allowDuplicate = false -> blocked before hitting Firestore
@@ -446,14 +446,14 @@ class PullToRefreshRobolectricTest {
             allowDuplicate = true
         )
         assertTrue("Duplicate override should publish cleanly", override is CreatePostResult.Created)
-        assertTrue((override as CreatePostResult.Created).syncedToFirestore)
+        assertTrue((override as CreatePostResult.Created).syncedToRemote)
         assertEquals(2, fakeRemote.serverPosts.size)
 
         val remoteIds = fakeRemote.serverPosts.map { it.id }
         assertNotEquals("Each published post must have a unique Firestore doc ID", remoteIds[0], remoteIds[1])
 
         // Verify real-time server sync preserves both distinct documents without merging or deleting
-        val refresh = repository.refreshPostsFromFirestore()
+        val refresh = repository.refreshPostsFromRemote()
         assertTrue(refresh.isSuccess)
         val localPosts = repository.allPosts.first()
         assertEquals(2, localPosts.size)

@@ -20,9 +20,7 @@ sealed class CreatePostResult {
         val postId: Long,
         val syncedToRemote: Boolean = false,
         val cloudError: String? = null
-    ) : CreatePostResult() {
-        val syncedToFirestore: Boolean get() = syncedToRemote
-    }
+    ) : CreatePostResult()
     data class DuplicateBlocked(val match: DuplicateMatch) : CreatePostResult()
     data class SyncError(val reason: String) : CreatePostResult()
 }

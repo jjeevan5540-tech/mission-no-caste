@@ -130,9 +130,11 @@ class MissionViewModel(
                 mediaUploader = mediaUploader
             )
         }
-        val savedToken = EncryptedSessionManager.getEncryptedAdminToken(application)
-        if (!savedToken.isNullOrBlank()) {
-            _isAdminLoggedIn.value = true
+        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+            val savedToken = EncryptedSessionManager.getEncryptedAdminToken(application)
+            if (!savedToken.isNullOrBlank()) {
+                _isAdminLoggedIn.value = true
+            }
         }
         _isFirestoreConnected.value = repository.isRemoteEnabled
         if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
@@ -258,7 +260,7 @@ class MissionViewModel(
                         primary = {
                             val newEventId = repository.processRealtimeSync(lastRealtimeEventId)
                             lastRealtimeEventId = maxOf(lastRealtimeEventId, newEventId)
-                            repository.refreshPostsFromFirestore().getOrThrow()
+                            repository.refreshPostsFromRemote().getOrThrow()
                         },
                         fallback = {
                             RemoteRefreshSummary(totalFetched = 0, newPostsAdded = 0, fromCache = true)
@@ -300,7 +302,7 @@ class MissionViewModel(
             _firestoreSyncError.value = null
             val startedAt = System.currentTimeMillis()
             try {
-                if (!repository.isFirestoreEnabled) {
+                if (!repository.isRemoteEnabled) {
                     _lastSyncedAt.value = System.currentTimeMillis()
                     _newLiveItemsCount.value = 0
                     if (showFeedbackToast) {
@@ -310,7 +312,7 @@ class MissionViewModel(
                     return@launch
                 }
 
-                repository.refreshPostsFromFirestore().fold(
+                repository.refreshPostsFromRemote().fold(
                     onSuccess = { summary ->
                         val now = System.currentTimeMillis()
                         lastRealtimeSnapshotAt = now
@@ -361,7 +363,7 @@ class MissionViewModel(
             try {
                 val remoteId = activePost.remoteId.removePrefix("pending:").trim()
                 if (repository.isRemoteEnabled) {
-                    repository.refreshPostsFromFirestore()
+                    repository.refreshPostsFromRemote()
                     if (remoteId.isNotBlank()) {
                         repository.refreshCommentsForPost(activePost.id, remoteId)
                     }
@@ -445,12 +447,15 @@ class MissionViewModel(
     }
 
     fun logoutAdmin() {
+        Log.d("ADMIN_LOGOUT", "Admin logged out smoothly. Local feed preserved. Live server connection maintained.")
         _isAdminLoggedIn.value = false
         _showAdminLoginDialog.value = false
         _showCreatePostDialog.value = false
         _postPendingDelete.value = null
         _commentPendingDelete.value = null
         _publishError.value = null
+        _firestoreSyncError.value = null
+        _firestoreServerConfirmed.value = repository.isRemoteEnabled
         EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
         viewModelScope.launch {
             repository.revokeAdminSession()
@@ -970,7 +975,7 @@ class MissionViewModel(
                         _showCreatePostDialog.value = false
                         _publishError.value = null
                         _firestoreSyncError.value = null
-                        _firestoreServerConfirmed.value = result.syncedToFirestore
+                        _firestoreServerConfirmed.value = result.syncedToRemote
                         _userMessage.emit("Post published!")
                     }
                     is CreatePostResult.DuplicateBlocked -> {

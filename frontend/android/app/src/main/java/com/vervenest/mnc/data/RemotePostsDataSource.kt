@@ -31,8 +31,6 @@ data class RemotePostDto(
     }
 }
 
-typealias FirestorePostDto = RemotePostDto
-
 data class RemoteCommentDto(
     val id: String = "",
     val postRemoteId: String = "",
@@ -52,8 +50,6 @@ data class RemoteCommentDto(
         }
     }
 }
-
-typealias FirestoreCommentDto = RemoteCommentDto
 
 data class RemoteFetchResult(
     val posts: List<RemotePostDto>,
@@ -188,5 +184,3 @@ data class NormalizedPost(
         }
     }
 }
-
-typealias NormalizedFirestorePost = NormalizedPost
