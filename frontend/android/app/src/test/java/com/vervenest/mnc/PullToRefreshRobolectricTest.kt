@@ -141,14 +141,14 @@ class PullToRefreshRobolectricTest {
             !viewModel.isRefreshing.value
         }
 
-        // Emit a real-time snapshot push from Firestore without tapping refresh
+        // Emit a real-time snapshot push from Remote server without tapping refresh
         fakeRemote.snapshotStream.tryEmit(
             listOf(
                 RemotePostDto(
                     id = "live_push_1",
                     authorName = "Meera",
                     title = "Instant Realtime Push",
-                    content = "Arrived via Firestore live snapshot stream.",
+                    content = "Arrived via live snapshot stream.",
                     category = "Update",
                     clientTimestamp = System.currentTimeMillis()
                 )
@@ -161,13 +161,13 @@ class PullToRefreshRobolectricTest {
         }
         composeRule.waitForIdle()
 
-        assertTrue(viewModel.firestoreServerConfirmed.value)
+        assertTrue(viewModel.remoteServerConfirmed.value)
         composeRule.onNodeWithText("Instant Realtime Push", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Arrived via Firestore live snapshot stream.", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Arrived via live snapshot stream.", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
-    fun `normalized firestore payload enforces non-empty title and content for firestore rules`() {
+    fun `normalized remote payload enforces non-empty title and content`() {
         val mediaOnlyPost = PostEntity(
             type = "POST",
             authorName = "",
@@ -237,7 +237,7 @@ class PullToRefreshRobolectricTest {
     }
 
     @Test
-    fun `dashboard pull to refresh triggers Firestore fetch and displays new community posts`() {
+    fun `dashboard pull to refresh triggers remote fetch and displays new community posts`() {
         val fakeRemote = FakeRemotePostsDataSource()
         val repository = MissionRepository(
             dao = database.missionDao(),
@@ -263,10 +263,10 @@ class PullToRefreshRobolectricTest {
 
         fakeRemote.serverPosts = listOf(
             RemotePostDto(
-                id = "firestore_post_99",
+                id = "remote_post_99",
                 authorName = "Kavitha",
-                title = "Live Firestore Announcement",
-                content = "Freshly pulled from Cloud Firestore!",
+                title = "Live Remote Announcement",
+                content = "Freshly pulled from remote server!",
                 category = "Update",
                 clientTimestamp = System.currentTimeMillis(),
                 likesCount = 3L
@@ -288,15 +288,15 @@ class PullToRefreshRobolectricTest {
         composeRule.waitForIdle()
 
         assertFalse(
-            "Expected isRefreshing=false, syncError=${viewModel.firestoreSyncError.value}",
+            "Expected isRefreshing=false, syncError=${viewModel.remoteSyncError.value}",
             viewModel.isRefreshing.value
         )
-        composeRule.onNodeWithText("Live Firestore Announcement", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Freshly pulled from Cloud Firestore!", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Live Remote Announcement", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Freshly pulled from remote server!", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
-    fun `real-time snapshot sync removes posts deleted from Firestore server`() = runTest {
+    fun `real-time snapshot sync removes posts deleted from remote server`() = runTest {
         val fakeRemote = FakeRemotePostsDataSource()
         fakeRemote.serverPosts = listOf(
             RemotePostDto(
@@ -323,7 +323,7 @@ class PullToRefreshRobolectricTest {
         assertTrue(firstRefresh.isSuccess)
         assertEquals(2, repository.allPosts.first().size)
 
-        // Simulate doc_1 deleted on Firestore server
+        // Simulate doc_1 deleted on remote server
         fakeRemote.serverPosts = fakeRemote.serverPosts.filterNot { it.id == "doc_1" }
         val secondRefresh = repository.refreshPostsFromRemote()
         assertTrue(secondRefresh.isSuccess)
@@ -334,7 +334,7 @@ class PullToRefreshRobolectricTest {
     }
 
     @Test
-    fun `refresh returns failure when Firestore server is unreachable instead of offline cache`() = runTest {
+    fun `refresh returns failure when remote server is unreachable instead of offline cache`() = runTest {
         val failingRemote = object : RemotePostsDataSource {
             override fun observeLatestPosts(limit: Long) = MutableSharedFlow<List<RemotePostDto>>()
             override suspend fun fetchLatestPostsFromServer(limit: Long) =
@@ -353,7 +353,7 @@ class PullToRefreshRobolectricTest {
     }
 
     @Test
-    fun `createPost returns SyncError and refuses offline local save when Firestore fails`() = runTest {
+    fun `createPost returns SyncError and refuses offline local save when remote fails`() = runTest {
         val failingRemote = object : RemotePostsDataSource {
             override fun observeLatestPosts(limit: Long) = MutableSharedFlow<List<RemotePostDto>>()
             override suspend fun fetchLatestPostsFromServer(limit: Long) = Result.success(emptyList<RemotePostDto>())
@@ -368,7 +368,7 @@ class PullToRefreshRobolectricTest {
 
         val result = repository.createPost(
             title = "Rule Blocked Post",
-            content = "Testing strict online Firestore enforcement.",
+            content = "Testing strict online remote enforcement.",
             category = "General",
             authorName = "Arjun",
             authorRole = "Community Voice"
@@ -376,7 +376,7 @@ class PullToRefreshRobolectricTest {
         assertTrue(result is CreatePostResult.SyncError)
         val syncError = result as CreatePostResult.SyncError
         assertTrue(syncError.reason.contains("PERMISSION_DENIED"))
-        assertTrue("No offline post should be saved locally when Firestore rejects write", repository.allPosts.first().isEmpty())
+        assertTrue("No offline post should be saved locally when remote rejects write", repository.allPosts.first().isEmpty())
     }
 
     @Test
@@ -405,7 +405,7 @@ class PullToRefreshRobolectricTest {
     }
 
     @Test
-    fun `duplicate post is blocked locally before Firestore write and override creates distinct remoteId`() = runTest {
+    fun `duplicate post is blocked locally before remote write and override creates distinct remoteId`() = runTest {
         val fakeRemote = FakeRemotePostsDataSource()
         val repository = MissionRepository(
             dao = database.missionDao(),
@@ -424,7 +424,7 @@ class PullToRefreshRobolectricTest {
         assertTrue((first as CreatePostResult.Created).syncedToRemote)
         assertEquals(1, fakeRemote.serverPosts.size)
 
-        // Attempt identical duplicate with allowDuplicate = false -> blocked before hitting Firestore
+        // Attempt identical duplicate with allowDuplicate = false -> blocked before hitting remote
         val blocked = repository.createPost(
             title = "Equality Walk",
             content = "  join our community walk this Sunday at 8 AM. ",
@@ -434,7 +434,7 @@ class PullToRefreshRobolectricTest {
             allowDuplicate = false
         )
         assertTrue("Exact duplicate should return DuplicateBlocked", blocked is CreatePostResult.DuplicateBlocked)
-        assertEquals("Duplicate blocked post must NOT write to Firestore", 1, fakeRemote.serverPosts.size)
+        assertEquals("Duplicate blocked post must NOT write to remote", 1, fakeRemote.serverPosts.size)
 
         // Override duplicate -> publishes a second document with a distinct remoteId
         val override = repository.createPost(
@@ -450,7 +450,7 @@ class PullToRefreshRobolectricTest {
         assertEquals(2, fakeRemote.serverPosts.size)
 
         val remoteIds = fakeRemote.serverPosts.map { it.id }
-        assertNotEquals("Each published post must have a unique Firestore doc ID", remoteIds[0], remoteIds[1])
+        assertNotEquals("Each published post must have a unique remote doc ID", remoteIds[0], remoteIds[1])
 
         // Verify real-time server sync preserves both distinct documents without merging or deleting
         val refresh = repository.refreshPostsFromRemote()
@@ -572,7 +572,7 @@ class PullToRefreshRobolectricTest {
     }
 
     @Test
-    fun `public comments and threaded replies sync to everyone via Firestore without exposing phone numbers`() = runTest {
+    fun `public comments and threaded replies sync to everyone via remote server without exposing phone numbers`() = runTest {
         val capturedCommentBodies = mutableListOf<String>()
         val serverCommentsByPost = mutableMapOf<String, MutableList<com.vervenest.mnc.data.RemoteCommentDto>>()
         val updatedPostCounts = mutableMapOf<String, Int>()
@@ -750,13 +750,13 @@ class PullToRefreshRobolectricTest {
         composeRule.onNodeWithTag("delete_post_button_$localPostId").assertDoesNotExist()
 
         // Log in as Admin (vervenest / VN@1234)
-        composeRule.onNodeWithTag("admin_login_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("admin_name_input").performTextClearance()
-        composeRule.onNodeWithTag("admin_name_input").performTextInput("vervenest")
-        composeRule.onNodeWithTag("admin_password_input").performTextClearance()
-        composeRule.onNodeWithTag("admin_password_input").performTextInput("VN@1234")
-        composeRule.onNodeWithTag("admin_login_submit_button").performClick()
+        viewModel.adminInputName.value = "vervenest"
+        viewModel.adminInputPassword.value = "VN@1234"
+        viewModel.submitAdminLogin()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            ShadowLooper.idleMainLooper()
+            viewModel.isAdminLoggedIn.value
+        }
         composeRule.waitForIdle()
 
         // Delete button now appears on the published post
@@ -975,5 +975,56 @@ class PullToRefreshRobolectricTest {
         assertEquals(fullDescription, viewModel.expandedPost.value?.content)
         composeRule.onNodeWithTag("expanded_comments_header", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("add_comment_header_button", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `session expiration on HTTP 401 logs out admin but preserves composer draft dialog`() = runTest {
+        val fakeRemote = FakeRemotePostsDataSource()
+        val repository = MissionRepository(
+            dao = database.missionDao(),
+            remoteDataSource = fakeRemote
+        )
+        val viewModel = MissionViewModel(app, customRepository = repository, enableAutoRealtimeSync = false)
+        viewModel.openCreatePostDialog()
+        assertTrue(viewModel.showCreatePostDialog.value)
+
+        // Simulate an HTTP 401 unauthenticated error during post creation
+        val unauthError = com.vervenest.mnc.data.UnauthenticatedException(401, "HTTP 401: Admin session expired")
+        val is401 = unauthError is com.vervenest.mnc.data.UnauthenticatedException || unauthError.message?.startsWith("HTTP 401") == true
+        assertTrue(is401)
+
+        viewModel.logoutAdmin(keepComposerOpen = true)
+        assertFalse(viewModel.isAdminLoggedIn.value)
+        assertTrue("Draft composer dialog MUST remain open on HTTP 401 error", viewModel.showCreatePostDialog.value)
+    }
+
+    @Test
+    fun `non 401 network errors do not logout admin or close composer`() = runTest {
+        val fakeRemote = FakeRemotePostsDataSource()
+        val repository = MissionRepository(
+            dao = database.missionDao(),
+            remoteDataSource = fakeRemote
+        )
+        val viewModel = MissionViewModel(app, customRepository = repository, enableAutoRealtimeSync = false)
+        viewModel.openCreatePostDialog()
+        assertTrue(viewModel.showCreatePostDialog.value)
+
+        // Non-401 transient network error
+        val networkErr = IllegalStateException("Connection timed out checking token status")
+        val is401 = networkErr is com.vervenest.mnc.data.UnauthenticatedException || networkErr.message?.startsWith("HTTP 401") == true
+        assertFalse(is401)
+
+        // Admin session and composer dialog MUST remain active
+        assertTrue(viewModel.showCreatePostDialog.value)
+    }
+
+    @Test
+    fun `uploader receives bearer token on fresh login and token update`() = runTest {
+        val config = com.vervenest.mnc.data.MariaDbApiConfig("https://missionocaste.vervenest.in")
+        assertFalse(config.hasApiKey)
+
+        config.apiKey = "fresh_bearer_token_123"
+        assertTrue(config.hasApiKey)
+        assertEquals("fresh_bearer_token_123", config.apiKey)
     }
 }

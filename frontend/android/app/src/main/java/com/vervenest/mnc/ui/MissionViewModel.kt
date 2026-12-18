@@ -17,6 +17,7 @@ import com.vervenest.mnc.data.MissionDatabase
 import com.vervenest.mnc.data.MissionRepository
 import com.vervenest.mnc.data.PostEntity
 import com.vervenest.mnc.data.RemoteRefreshSummary
+import com.vervenest.mnc.data.UnauthenticatedException
 import com.vervenest.mnc.data.UserSessionEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,14 +55,14 @@ class MissionViewModel(
     private val _newLiveItemsCount = MutableStateFlow(0)
     val newLiveItemsCount: StateFlow<Int> = _newLiveItemsCount.asStateFlow()
 
-    private val _isFirestoreConnected = MutableStateFlow(false)
-    val isFirestoreConnected: StateFlow<Boolean> = _isFirestoreConnected.asStateFlow()
+    private val _isRemoteConnected = MutableStateFlow(false)
+    val isRemoteConnected: StateFlow<Boolean> = _isRemoteConnected.asStateFlow()
 
-    private val _firestoreServerConfirmed = MutableStateFlow(false)
-    val firestoreServerConfirmed: StateFlow<Boolean> = _firestoreServerConfirmed.asStateFlow()
+    private val _remoteServerConfirmed = MutableStateFlow(false)
+    val remoteServerConfirmed: StateFlow<Boolean> = _remoteServerConfirmed.asStateFlow()
 
-    private val _firestoreSyncError = MutableStateFlow<String?>(null)
-    val firestoreSyncError: StateFlow<String?> = _firestoreSyncError.asStateFlow()
+    private val _remoteSyncError = MutableStateFlow<String?>(null)
+    val remoteSyncError: StateFlow<String?> = _remoteSyncError.asStateFlow()
 
     private val _isPublishingPost = MutableStateFlow(false)
     val isPublishingPost: StateFlow<Boolean> = _isPublishingPost.asStateFlow()
@@ -115,9 +116,15 @@ class MissionViewModel(
     private val _activePostForComments = MutableStateFlow<Long?>(null)
 
     init {
+        val mariaDbConfig = MariaDbApiConfig.fromBuildConfig()
+        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+            val savedToken = EncryptedSessionManager.getEncryptedAdminToken(application)
+            if (!savedToken.isNullOrBlank()) {
+                mariaDbConfig.apiKey = savedToken
+            }
+        }
         repository = customRepository ?: run {
             val database = MissionDatabase.getDatabase(application)
-            val mariaDbConfig = MariaDbApiConfig.fromBuildConfig()
             val remote = if (mariaDbConfig.isValid) {
                 MariaDbPostsDataSource(mariaDbConfig)
             } else {
@@ -136,11 +143,11 @@ class MissionViewModel(
                 _isAdminLoggedIn.value = true
             }
         }
-        _isFirestoreConnected.value = repository.isRemoteEnabled
+        _isRemoteConnected.value = repository.isRemoteEnabled
         if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
             viewModelScope.launch {
                 repository.userSession.collect { session ->
-                    val adminActive = session?.isAdmin == true
+                    val adminActive = session?.isAdmin == true && repository.hasAdminToken
                     if (adminActive != _isAdminLoggedIn.value) {
                         _isAdminLoggedIn.value = adminActive
                     }
@@ -164,8 +171,8 @@ class MissionViewModel(
                 .catch { error ->
                     if (error is CancellationException) throw error
                     Log.w("MissionViewModel", "Live listener warning", error)
-                    if (!_firestoreServerConfirmed.value && _firestoreSyncError.value == null) {
-                        _firestoreSyncError.value = error.localizedMessage ?: "Live stream interrupted"
+                    if (!_remoteServerConfirmed.value && _remoteSyncError.value == null) {
+                        _remoteSyncError.value = error.localizedMessage ?: "Live stream interrupted"
                     }
                 }
                 .collect { remotePosts ->
@@ -176,8 +183,8 @@ class MissionViewModel(
                     val now = System.currentTimeMillis()
                     lastRealtimeSnapshotAt = now
                     _lastSyncedAt.value = now
-                    _firestoreServerConfirmed.value = true
-                    _firestoreSyncError.value = null
+                    _remoteServerConfirmed.value = true
+                    _remoteSyncError.value = null
                     if (!isInitialEmission && newlyAdded > 0) {
                         _newLiveItemsCount.value += newlyAdded
                     }
@@ -198,7 +205,7 @@ class MissionViewModel(
             }
         }.distinctUntilChanged()
 
-        // 1. Live Firestore snapshot listener for the currently open post's comments
+        // 1. Live remote snapshot listener for the currently open post's comments
         if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
             viewModelScope.launch {
                 activeRemotePostFlow
@@ -271,15 +278,15 @@ class MissionViewModel(
                     if (!fallbackManager.isInFallbackMode) {
                         lastRealtimeSnapshotAt = now
                         _lastSyncedAt.value = now
-                        _firestoreServerConfirmed.value = true
-                        _firestoreSyncError.value = null
+                        _remoteServerConfirmed.value = true
+                        _remoteSyncError.value = null
                         if (resultSummary.newPostsAdded > 0) {
                             _newLiveItemsCount.value += resultSummary.newPostsAdded
                         }
                     } else {
                         Log.e("FALLBACK", "Server sync in fallback mode. Offline cache active.")
-                        _firestoreServerConfirmed.value = false
-                        _firestoreSyncError.value = "Unable to reach server"
+                        _remoteServerConfirmed.value = false
+                        _remoteSyncError.value = "Unable to reach server"
                     }
                 }
             }
@@ -299,7 +306,7 @@ class MissionViewModel(
         if (isRefreshing.value) return
         viewModelScope.launch {
             isRefreshing.value = true
-            _firestoreSyncError.value = null
+            _remoteSyncError.value = null
             val startedAt = System.currentTimeMillis()
             try {
                 if (!repository.isRemoteEnabled) {
@@ -318,8 +325,8 @@ class MissionViewModel(
                         lastRealtimeSnapshotAt = now
                         _lastSyncedAt.value = now
                         _newLiveItemsCount.value = 0
-                        _firestoreSyncError.value = null
-                        _firestoreServerConfirmed.value = true
+                        _remoteSyncError.value = null
+                        _remoteServerConfirmed.value = true
 
                         // Also refresh public comments for the latest posts when user pulls to refresh
                         if (showFeedbackToast) {
@@ -340,8 +347,8 @@ class MissionViewModel(
                     },
                     onFailure = { error ->
                         val reason = error.localizedMessage ?: "Unable to reach server"
-                        _firestoreServerConfirmed.value = false
-                        _firestoreSyncError.value = reason
+                        _remoteServerConfirmed.value = false
+                        _remoteSyncError.value = reason
                         if (showFeedbackToast) {
                             ensureMinRefreshSpinnerDuration(startedAt)
                             _userMessage.emit("Couldn't refresh feed. Check your connection.")
@@ -383,6 +390,18 @@ class MissionViewModel(
         if (remaining > 0L) {
             delay(remaining)
         }
+    }
+
+    fun openCreatePostDialog() {
+        _publishError.value = null
+        _uploadProgress.value = null
+        _showCreatePostDialog.value = true
+    }
+
+    fun closeCreatePostDialog() {
+        _showCreatePostDialog.value = false
+        _publishError.value = null
+        _uploadProgress.value = null
     }
 
     fun openAdminLoginDialog() {
@@ -432,37 +451,36 @@ class MissionViewModel(
                     }
                 )
             } else {
-                _isAdminLoggedIn.value = true
-                _adminLoginError.value = null
-                adminInputName.value = ""
-                adminInputPassword.value = ""
-                _showAdminLoginDialog.value = false
-                repository.saveAdminSession(true)
-                _userMessage.emit("Admin access unlocked! You can now publish posts.")
+                _isAdminLoggedIn.value = false
+                _adminLoginError.value = "Active server connection required to verify Admin credentials."
             }
         }
     }
 
     private fun handleAuthFailureIfNeeded(error: Throwable) {
-        val msg = error.localizedMessage.orEmpty()
-        if (msg.contains("HTTP 401") || msg.contains("HTTP 403") || msg.contains("token", ignoreCase = true)) {
-            logoutAdmin()
+        val is401 = error is UnauthenticatedException ||
+            (error is IllegalStateException && error.message?.startsWith("HTTP 401") == true)
+        if (is401) {
+            val keepComposerOpen = _showCreatePostDialog.value
+            logoutAdmin(keepComposerOpen = keepComposerOpen)
             viewModelScope.launch {
-                _userMessage.emit("Session expired. Please log in with your updated admin password.")
+                _userMessage.emit("Session expired. Please log in with your admin credentials.")
             }
         }
     }
 
-    fun logoutAdmin() {
+    fun logoutAdmin(keepComposerOpen: Boolean = false) {
         Log.d("ADMIN_LOGOUT", "Admin logged out smoothly. Local feed preserved. Live server connection maintained.")
         _isAdminLoggedIn.value = false
         _showAdminLoginDialog.value = false
-        _showCreatePostDialog.value = false
+        if (!keepComposerOpen) {
+            _showCreatePostDialog.value = false
+        }
         _postPendingDelete.value = null
         _commentPendingDelete.value = null
         _publishError.value = null
-        _firestoreSyncError.value = null
-        _firestoreServerConfirmed.value = repository.isRemoteEnabled
+        _remoteSyncError.value = null
+        _remoteServerConfirmed.value = repository.isRemoteEnabled
         EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
         viewModelScope.launch {
             repository.revokeAdminSession()
@@ -870,8 +888,8 @@ class MissionViewModel(
         viewModelScope.launch {
             val result = repository.toggleLike(post)
             result.onSuccess {
-                _firestoreServerConfirmed.value = true
-                _firestoreSyncError.value = null
+                _remoteServerConfirmed.value = true
+                _remoteSyncError.value = null
                 if (_expandedPost.value?.id == post.id) {
                     _expandedPost.value = _expandedPost.value?.copy(
                         isLiked = !post.isLiked,
@@ -880,7 +898,7 @@ class MissionViewModel(
                 }
             }.onFailure { err ->
                 val reason = err.localizedMessage ?: "Unable to update like"
-                _firestoreSyncError.value = reason
+                _remoteSyncError.value = reason
             }
         }
     }
@@ -918,7 +936,9 @@ class MissionViewModel(
     }
 
     fun openCreatePost() {
-        if (!_isAdminLoggedIn.value) {
+        if (!_isAdminLoggedIn.value || (repository.isRemoteEnabled && !repository.hasAdminToken)) {
+            _isAdminLoggedIn.value = false
+            _adminLoginError.value = "Admin session token required. Please log in."
             openAdminLoginDialog()
             return
         }
@@ -942,8 +962,10 @@ class MissionViewModel(
         duration: String = "",
         allowDuplicate: Boolean = false
     ) {
-        if (!_isAdminLoggedIn.value) {
+        if (!_isAdminLoggedIn.value || (repository.isRemoteEnabled && !repository.hasAdminToken)) {
+            _isAdminLoggedIn.value = false
             _publishError.value = "Please login as Admin to publish."
+            _adminLoginError.value = "Admin session token required. Please log in."
             openAdminLoginDialog()
             return
         }
@@ -981,8 +1003,11 @@ class MissionViewModel(
                         _lastSyncedAt.value = System.currentTimeMillis()
                         _showCreatePostDialog.value = false
                         _publishError.value = null
-                        _firestoreSyncError.value = null
-                        _firestoreServerConfirmed.value = result.syncedToRemote
+                        _remoteSyncError.value = null
+                        _remoteServerConfirmed.value = result.syncedToRemote
+                        if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+                            com.vervenest.mnc.data.ComposerDraftManager.clearDraft(getApplication())
+                        }
                         _userMessage.emit("Post published!")
                     }
                     is CreatePostResult.DuplicateBlocked -> {
@@ -991,8 +1016,23 @@ class MissionViewModel(
                     }
                     is CreatePostResult.SyncError -> {
                         _publishError.value = result.reason
-                        _firestoreSyncError.value = result.reason
-                        _firestoreServerConfirmed.value = false
+                        _remoteSyncError.value = result.reason
+                        _remoteServerConfirmed.value = false
+                        val is401 = result.reason.contains("401") ||
+                            result.reason.contains("token", ignoreCase = true) ||
+                            result.reason.contains("unauthenticated", ignoreCase = true) ||
+                            result.reason.contains("expired", ignoreCase = true)
+                        if (is401) {
+                            _isAdminLoggedIn.value = false
+                            if (!com.vervenest.mnc.ui.components.isTestEnvironment) {
+                                EncryptedSessionManager.clearEncryptedAdminToken(getApplication())
+                            }
+                            _adminLoginError.value = "Admin session expired or token invalid. Please log in again."
+                            openAdminLoginDialog()
+                        } else {
+                            handleAuthFailureIfNeeded(IllegalStateException(result.reason))
+                        }
+                        _userMessage.emit("Publishing failed: ${result.reason}")
                     }
                 }
             } finally {

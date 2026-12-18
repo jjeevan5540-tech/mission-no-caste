@@ -254,6 +254,7 @@ if _allowed_origin and _allowed_origin != "*":
 
 
 class PostCreateRequest(BaseModel):
+    id: str | None = None
     type: str = "POST"
     authorName: str = ""
     authorTitle: str = ""
@@ -913,12 +914,13 @@ async def upload_poster(request: Request, file: UploadFile = File(...)) -> dict[
     dest_path = POSTERS_DIR / secure_filename
     thumb_path = POSTERS_THUMB_DIR / secure_filename
 
-    content = await file.read()
-    if len(content) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Poster exceeds 15MB size limit.")
-
     with open(dest_path, "wb") as f:
-        f.write(content)
+        shutil.copyfileobj(file.file, f)
+
+    file_size = dest_path.stat().st_size
+    if file_size > 15 * 1024 * 1024:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Poster exceeds 15MB size limit.")
 
     generate_image_thumb(dest_path, thumb_path)
 
@@ -926,7 +928,6 @@ async def upload_poster(request: Request, file: UploadFile = File(...)) -> dict[
     media_url = f"{base_url}/api/posters/{secure_filename}"
     thumb_url = f"{base_url}/api/posters/thumbnails/{secure_filename}"
     mime_type = file.content_type or "image/jpeg"
-    file_size = len(content)
 
     try:
         with db_connection() as conn:
@@ -992,12 +993,13 @@ async def upload_video(
     dest_path = VIDEOS_DIR / secure_filename
     thumb_path = VIDEOS_THUMB_DIR / f"{unique_id}.jpg"
 
-    content = await file.read()
-    if len(content) > 100 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Video exceeds 100MB size limit.")
-
     with open(dest_path, "wb") as f:
-        f.write(content)
+        shutil.copyfileobj(file.file, f)
+
+    file_size = dest_path.stat().st_size
+    if file_size > 100 * 1024 * 1024:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Video exceeds 100MB size limit.")
 
     generate_video_thumb(dest_path, thumb_path)
 
@@ -1005,7 +1007,6 @@ async def upload_video(
     media_url = f"{base_url}/api/videos/{secure_filename}"
     thumb_url = f"{base_url}/api/videos/thumbnails/{unique_id}.jpg"
     mime_type = file.content_type or "video/mp4"
-    file_size = len(content)
 
     try:
         with db_connection() as conn:
@@ -1278,7 +1279,7 @@ def create_post(payload: PostCreateRequest) -> dict[str, Any]:
     shares_count = safe_int(payload.sharesCount, 0, 0, MAX_COUNTER_VALUE)
 
     created_at_millis = now_millis()
-    post_id = str(uuid.uuid4())
+    post_id = payload.id.strip() if payload.id and payload.id.strip() else str(uuid.uuid4())
 
     with db_connection() as conn:
         with conn.cursor() as cur:
@@ -1289,6 +1290,12 @@ def create_post(payload: PostCreateRequest) -> dict[str, Any]:
                     title, content, image_url, video_duration, video_tagline, video_url,
                     category, likes_count, comments_count, shares_count, created_at_millis
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    title = VALUES(title),
+                    content = VALUES(content),
+                    image_url = VALUES(image_url),
+                    video_url = VALUES(video_url),
+                    updated_at = CURRENT_TIMESTAMP
                 """,
                 (
                     post_id,
@@ -1708,7 +1715,9 @@ def save_user(payload: UserContactRequest) -> JSONResponse:
 
 
 @app.post("/admin/login")
+@app.post("/admin/login/")
 @app.post("/api/admin/login")
+@app.post("/api/admin/login/")
 def admin_login(payload: AdminLoginPayload, request: Request) -> dict[str, Any]:
     username = payload.username.strip()
     password = payload.password.strip()

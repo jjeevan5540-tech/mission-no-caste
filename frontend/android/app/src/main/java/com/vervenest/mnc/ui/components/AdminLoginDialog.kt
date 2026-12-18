@@ -286,3 +286,21 @@ fun AdminLoginDialog(
         }
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(showBackground = true)
+@Composable
+fun AdminLoginDialogPreview() {
+    com.vervenest.mnc.ui.theme.MyApplicationTheme {
+        AdminLoginDialog(
+            isAdminLoggedIn = false,
+            adminName = "vervenest",
+            onAdminNameChange = {},
+            adminPassword = "VN@1234",
+            onAdminPasswordChange = {},
+            loginError = null,
+            onLoginSubmit = {},
+            onLogout = {},
+            onDismiss = {}
+        )
+    }
+}

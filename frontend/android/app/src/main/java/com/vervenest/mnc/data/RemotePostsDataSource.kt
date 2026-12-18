@@ -62,6 +62,7 @@ data class RemotePublishResult(
 )
 
 interface RemotePostsDataSource {
+    val hasAdminToken: Boolean get() = true
     fun observeLatestPosts(limit: Long = 50L): Flow<List<RemotePostDto>>
     suspend fun fetchLatestPostsFromServer(limit: Long = 50L): Result<List<RemotePostDto>>
     suspend fun fetchLatestPosts(limit: Long = 50L): Result<RemoteFetchResult> {

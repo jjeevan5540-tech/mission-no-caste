@@ -25,6 +25,9 @@ class MissionRepository(
     val isRemoteEnabled: Boolean
         get() = remoteDataSource != null
 
+    val hasAdminToken: Boolean
+        get() = remoteDataSource?.hasAdminToken == true
+
     private val syncMutex = Mutex()
     private val commentsSyncMutex = Mutex()
 

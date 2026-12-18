@@ -1,5 +1,6 @@
 package com.vervenest.mnc.ui.components
 
+import android.annotation.SuppressLint
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.vervenest.mnc.data.ComposerDraftManager
 import com.vervenest.mnc.data.DuplicateMatch
 import com.vervenest.mnc.data.DuplicatePostChecker
 import com.vervenest.mnc.data.PostEntity
@@ -77,6 +79,7 @@ import kotlinx.coroutines.launch
 
 private const val MAX_CONTENT_CHARS = 1000
 
+@SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 fun CreatePostDialog(
     userSession: UserSessionEntity? = null,
@@ -99,26 +102,38 @@ fun CreatePostDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var title by remember { mutableStateOf("") }
-    var content by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("General") }
-    var imageUrl by remember { mutableStateOf("") }
-    var imageFileName by remember { mutableStateOf("") }
+    val initialDraft = remember { ComposerDraftManager.getDraft(context) }
+    var title by remember { mutableStateOf(initialDraft.title) }
+    var content by remember { mutableStateOf(initialDraft.content) }
+    var category by remember { mutableStateOf(initialDraft.category) }
+    var imageUrl by remember { mutableStateOf(initialDraft.imageUrl) }
+    var imageFileName by remember { mutableStateOf(if (initialDraft.imageUrl.isNotBlank()) "Saved Image" else "") }
     var imageSizeLabel by remember { mutableStateOf("") }
     var isProcessingImage by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
 
-    var videoUrl by remember { mutableStateOf("") }
-    var videoFileName by remember { mutableStateOf("") }
-    var videoDuration by remember { mutableStateOf("") }
+    var videoUrl by remember { mutableStateOf(initialDraft.videoUrl) }
+    var videoFileName by remember { mutableStateOf(if (initialDraft.videoUrl.isNotBlank()) "Saved Video" else "") }
+    var videoDuration by remember { mutableStateOf(initialDraft.videoDuration) }
     var videoSizeLabel by remember { mutableStateOf("") }
     var isProcessingVideo by remember { mutableStateOf(false) }
     var videoError by remember { mutableStateOf<String?>(null) }
 
     var allowDuplicateOverride by remember { mutableStateOf(false) }
 
-    LaunchedEffect(title, content, imageUrl, videoUrl) {
+    LaunchedEffect(title, content, category, imageUrl, videoUrl, videoDuration) {
         allowDuplicateOverride = false
+        if (title.isNotBlank() || content.isNotBlank() || imageUrl.isNotBlank() || videoUrl.isNotBlank()) {
+            ComposerDraftManager.saveDraft(
+                context = context,
+                title = title,
+                content = content,
+                category = category,
+                imageUrl = imageUrl,
+                videoUrl = videoUrl,
+                videoDuration = videoDuration
+            )
+        }
     }
 
     val categories = remember {
@@ -315,7 +330,7 @@ fun CreatePostDialog(
                                             imageUrl,
                                             videoUrl,
                                             videoDuration,
-                                            allowDuplicateOverride
+                                            allowDuplicateOverride || duplicateMatch.isDuplicate
                                         )
                                     }
                                 },

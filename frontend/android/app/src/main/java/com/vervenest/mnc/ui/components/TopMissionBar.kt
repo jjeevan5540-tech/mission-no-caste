@@ -213,3 +213,18 @@ fun TopMissionBar(
         }
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(showBackground = true)
+@Composable
+fun TopMissionBarPreview() {
+    com.vervenest.mnc.ui.theme.MyApplicationTheme {
+        TopMissionBar(
+            userSession = null,
+            searchQuery = "",
+            onSearchChange = {},
+            onResetSessionClick = {},
+            isAdminLoggedIn = true,
+            onAdminClick = {}
+        )
+    }
+}

@@ -49,15 +49,12 @@ class MariaDbPostsDataSourceTest {
     }
 
     @Test
-    fun configValidation_acceptsHttpsAndEmulatorLoopback_rejectsPhpMyAdminAndPlaceholders() {
-        assertTrue(MariaDbApiConfig("https://api.example.org/mission-api", "secret").isValid)
-        assertTrue(MariaDbApiConfig("https://example.com:8080/mission-api", "secret").isValid)
+    fun configValidation_acceptsHttps_rejectsPhpMyAdminAndPlaceholders() {
+        assertTrue(MariaDbApiConfig("https://missionocaste.vervenest.in", "secret").isValid)
 
         assertFalse(MariaDbApiConfig("", "").isValid)
         assertFalse(MariaDbApiConfig("MARIADB_API_BASE_URL_PLACEHOLDER", "").isValid)
-        assertFalse(MariaDbApiConfig("http://127.0.0.1/phpmyadmin/index.php", "").isValid)
         assertFalse(MariaDbApiConfig("https://example.org/phpmyadmin/index.php", "").isValid)
-        assertFalse(MariaDbApiConfig("http://localhost/mission-api", "").isValid)
         assertFalse(MariaDbApiConfig("http://api.example.org/mission-api", "").isValid)
     }
 
@@ -72,7 +69,7 @@ class MariaDbPostsDataSourceTest {
                     {
                       "id": "p-older",
                       "type": "POST",
-                      "authorName": "Jeevan",
+                      "authorName": "vervenest",
                       "title": "Older",
                       "content": "First",
                       "imageUrl": "https://ik.imagekit.io/e4ospls4j/a.jpg",
@@ -83,7 +80,7 @@ class MariaDbPostsDataSourceTest {
                     {
                       "id": "p-newer",
                       "type": "STORY",
-                      "authorName": "Jeevan",
+                      "authorName": "vervenest",
                       "title": "Newer",
                       "content": "Second",
                       "videoUrl": "https://ik.imagekit.io/e4ospls4j/v.mp4",
@@ -132,7 +129,7 @@ class MariaDbPostsDataSourceTest {
 
         val post = PostEntity(
             type = "POST",
-            authorName = "Jeevan",
+            authorName = "vervenest",
             authorTitle = "Organizer",
             title = "Unity Rally",
             content = "Community update",

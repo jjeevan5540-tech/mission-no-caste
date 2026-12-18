@@ -78,6 +78,15 @@ class FastApiMediaUploader(
             return@withContext Result.success(trimmed)
         }
 
+        val effectiveToken = apiConfig.apiKey.trim().ifBlank {
+            com.vervenest.mnc.BuildConfig.MARIADB_API_KEY.trim()
+        }
+        val hasToken = effectiveToken.isNotBlank() && !effectiveToken.endsWith("_PLACEHOLDER", ignoreCase = true)
+
+        if (!hasToken) {
+            return@withContext Result.failure(UnauthenticatedException(401, "HTTP 401: Admin authentication token is required before uploading media."))
+        }
+
         var tempFile: File? = null
         try {
             val sourceUri = MediaUploadUtils.resolveUri(trimmed)
@@ -127,8 +136,8 @@ class FastApiMediaUploader(
                 .url(uploadUrl)
                 .header("Accept", "application/json")
 
-            if (apiConfig.hasApiKey) {
-                requestBuilder.header("Authorization", "Bearer ${apiConfig.apiKey.trim()}")
+            if (hasToken) {
+                requestBuilder.header("Authorization", "Bearer $effectiveToken")
             }
 
             requestBuilder.post(multipartBuilder.build())
@@ -138,7 +147,9 @@ class FastApiMediaUploader(
                 if (!response.isSuccessful) {
                     val errorDetail = extractApiError(response.code, bodyStr)
                     Log.w(TAG, "FastAPI upload failed: $errorDetail")
-                    return@withContext Result.failure(IllegalStateException(errorDetail))
+                    return@withContext Result.failure(
+                        if (response.code == 401) UnauthenticatedException(401, errorDetail) else IllegalStateException(errorDetail)
+                    )
                 }
 
                 val json = JSONObject(bodyStr)
@@ -159,7 +170,14 @@ class FastApiMediaUploader(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "FastAPI upload failed", e)
-            Result.failure(e)
+            val friendlyMsg = when (e) {
+                is java.net.UnknownHostException, is java.net.ConnectException ->
+                    "Unable to connect to server (${apiConfig.normalizedBaseUrl}). Please check your internet connection."
+                is java.net.SocketTimeoutException ->
+                    "Connection to server timed out (${apiConfig.normalizedBaseUrl}). Please try again."
+                else -> e.localizedMessage ?: e.message ?: "Media upload failed."
+            }
+            Result.failure(IllegalStateException(friendlyMsg, e))
         } finally {
             try {
                 tempFile?.delete()
@@ -168,17 +186,7 @@ class FastApiMediaUploader(
     }
 
     private fun resolveAbsoluteMediaUrl(rawUrl: String): String {
-        val clean = rawUrl.trim()
-        if (clean.isBlank()) return ""
-        val activeBase = apiConfig.normalizedBaseUrl
-        return when {
-            clean.startsWith("https://example.com/") -> {
-                val path = clean.removePrefix("https://example.com/")
-                "$activeBase/$path"
-            }
-            clean.startsWith("/") -> "$activeBase$clean"
-            else -> clean
-        }
+        return MediaUploadUtils.resolveMediaUrl(rawUrl, apiConfig.normalizedBaseUrl)
     }
 
     private fun extractApiError(code: Int, body: String): String {

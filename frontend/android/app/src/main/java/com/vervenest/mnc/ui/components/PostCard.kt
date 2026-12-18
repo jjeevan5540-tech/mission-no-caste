@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import com.vervenest.mnc.data.CommentEntity
+import com.vervenest.mnc.data.MediaUploadUtils
 import com.vervenest.mnc.data.PostEntity
 import com.vervenest.mnc.data.UserSessionEntity
 import kotlinx.coroutines.Dispatchers
@@ -206,8 +207,9 @@ fun PostCard(
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .testTag(if (isPreview) "preview_poster_image" else "post_poster_image_${post.id}")
                 ) {
+                    val resolvedImageUrl = remember(post.imageUrl) { MediaUploadUtils.resolveMediaUrl(post.imageUrl) }
                     SubcomposeAsyncImage(
-                        model = post.imageUrl,
+                        model = resolvedImageUrl,
                         contentDescription = post.title.ifBlank { "Post poster image" },
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
@@ -556,5 +558,31 @@ fun PostCard(
                 }
             }
         }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(showBackground = true)
+@Composable
+fun PostCardPreview() {
+    com.vervenest.mnc.ui.theme.MyApplicationTheme {
+        PostCard(
+            post = PostEntity(
+                id = 1L,
+                type = "POST",
+                authorName = "Mission Leader",
+                authorTitle = "Community Organizer",
+                timeAgo = "10 mins ago",
+                title = "Mission No Caste Equality Rally",
+                content = "Stand together for human equality, dignity, and unity across communities.",
+                category = "General",
+                likesCount = 24,
+                commentsCount = 5,
+                sharesCount = 3
+            ),
+            onCardClick = {},
+            onLikeClick = {},
+            onCommentClick = {},
+            onShareClick = {}
+        )
     }
 }

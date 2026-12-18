@@ -36,6 +36,20 @@ interface MediaUploader {
 object MediaUploadUtils {
     private const val TAG = "MediaUploadUtils"
 
+    fun resolveMediaUrl(rawUrl: String, activeBaseUrl: String = "https://missionocaste.vervenest.in"): String {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return ""
+        val activeBase = activeBaseUrl.trim().trimEnd('/')
+        return if (clean.startsWith("/")) {
+            "$activeBase$clean"
+        } else if (clean.contains("/api/")) {
+            val apiIndex = clean.indexOf("/api/")
+            "$activeBase${clean.substring(apiIndex)}"
+        } else {
+            clean
+        }
+    }
+
     fun resolveUri(rawUriOrPath: String): Uri {
         val trimmed = rawUriOrPath.trim()
         return if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {

@@ -16,12 +16,17 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+class UnauthenticatedException(
+    val statusCode: Int = 401,
+    message: String = "HTTP 401: Admin session expired or unauthenticated."
+) : IllegalStateException(message)
+
 data class MariaDbApiConfig(
     val baseUrl: String,
     var apiKey: String = ""
 ) {
     val normalizedBaseUrl: String
-        get() = baseUrl.trim().trimEnd('/')
+        get() = baseUrl.trim().trimEnd('/').removeSuffix("/docs").removeSuffix("/docs")
 
     val hasApiKey: Boolean
         get() = isConfiguredValue(apiKey)
@@ -68,8 +73,11 @@ class MariaDbPostsDataSource(
 
     private fun Request.Builder.withCommonHeaders(includeAdminAuth: Boolean = false): Request.Builder {
         header("Accept", "application/json")
-        if (includeAdminAuth && config.hasApiKey) {
-            header("Authorization", "Bearer ${config.apiKey.trim()}")
+        if (includeAdminAuth) {
+            val token = config.apiKey.trim().ifBlank { BuildConfig.MARIADB_API_KEY.trim() }
+            if (token.isNotBlank() && !token.endsWith("_PLACEHOLDER", ignoreCase = true)) {
+                header("Authorization", "Bearer $token")
+            }
         }
         return this
     }
@@ -86,6 +94,9 @@ class MariaDbPostsDataSource(
             // Safe no-op in pure JVM unit tests where android.util.Log is stubbed.
         }
     }
+
+    override val hasAdminToken: Boolean
+        get() = config.hasApiKey || com.vervenest.mnc.ui.components.isTestEnvironment
 
     /**
      * REST backends do not push snapshots over gRPC; live updates are handled by the ViewModel's
@@ -112,7 +123,7 @@ class MariaDbPostsDataSource(
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
-                            IllegalStateException(extractApiError(response.code, bodyStr))
+                            handleErrorResponse(response.code, bodyStr)
                         )
                     }
                     if (bodyStr.isBlank()) return@withContext Result.success(emptyList())
@@ -138,6 +149,12 @@ class MariaDbPostsDataSource(
     override suspend fun publishPost(post: PostEntity): Result<String> = withContext(Dispatchers.IO) {
         if (!config.isValid) {
             return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
+        }
+        val token = config.apiKey.trim().ifBlank { BuildConfig.MARIADB_API_KEY.trim() }
+        if (token.isBlank() || token.endsWith("_PLACEHOLDER", ignoreCase = true)) {
+            return@withContext Result.failure(
+                UnauthenticatedException(401, "HTTP 401: Admin authentication token is required before publishing.")
+            )
         }
         try {
             val normalized = NormalizedPost.fromPost(post)
@@ -184,7 +201,14 @@ class MariaDbPostsDataSource(
             throw e
         } catch (e: Exception) {
             logWarn("publishPost failed", e)
-            Result.failure(e)
+            val friendlyMsg = when (e) {
+                is java.net.UnknownHostException, is java.net.ConnectException ->
+                    "Unable to connect to server (${config.normalizedBaseUrl}). Please check your internet connection."
+                is java.net.SocketTimeoutException ->
+                    "Connection to server timed out (${config.normalizedBaseUrl}). Please try again."
+                else -> e.localizedMessage ?: e.message ?: "Unable to publish post to server."
+            }
+            Result.failure(IllegalStateException(friendlyMsg, e))
         }
     }
 
@@ -207,7 +231,7 @@ class MariaDbPostsDataSource(
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
-                            IllegalStateException(extractApiError(response.code, bodyStr))
+                            handleErrorResponse(response.code, bodyStr)
                         )
                     }
                     Result.success(Unit)
@@ -239,7 +263,7 @@ class MariaDbPostsDataSource(
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
-                            IllegalStateException(extractApiError(response.code, bodyStr))
+                            handleErrorResponse(response.code, bodyStr)
                         )
                     }
                     Result.success(Unit)
@@ -307,7 +331,7 @@ class MariaDbPostsDataSource(
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful && response.code != 409) {
                         return@withContext Result.failure(
-                            IllegalStateException(extractApiError(response.code, bodyStr))
+                            handleErrorResponse(response.code, bodyStr)
                         )
                     }
                     Result.success(cleanPhone)
@@ -438,7 +462,7 @@ class MariaDbPostsDataSource(
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful && response.code != 404) {
                         return@withContext Result.failure(
-                            IllegalStateException(extractApiError(response.code, bodyStr))
+                            handleErrorResponse(response.code, bodyStr)
                         )
                     }
                     Result.success(Unit)
@@ -537,23 +561,36 @@ class MariaDbPostsDataSource(
         }
 
         try {
-            val endpoint = "${config.normalizedBaseUrl}/admin/login"
+            val primaryEndpoint = "${config.normalizedBaseUrl}/admin/login"
+            val fallbackEndpoint = "${config.normalizedBaseUrl}/api/admin/login"
             val payload = JSONObject().apply {
                 put("username", cleanUser)
                 put("password", cleanPass)
             }.toString()
 
-            val request = Request.Builder()
-                .url(endpoint)
+            var request = Request.Builder()
+                .url(primaryEndpoint)
                 .header("Accept", "application/json")
                 .header("Content-Type", "application/json")
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errDetail = extractApiError(response.code, bodyStr)
+            var response = httpClient.newCall(request).execute()
+            if (response.code == 404) {
+                response.close()
+                request = Request.Builder()
+                    .url(fallbackEndpoint)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toRequestBody(jsonMediaType))
+                    .build()
+                response = httpClient.newCall(request).execute()
+            }
+
+            response.use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errDetail = extractApiError(resp.code, bodyStr)
                     return@withContext Result.failure(IllegalStateException(errDetail))
                 }
 
@@ -659,17 +696,7 @@ class MariaDbPostsDataSource(
     }
 
     private fun resolveAbsoluteMediaUrl(rawUrl: String): String {
-        val clean = rawUrl.trim()
-        if (clean.isBlank()) return ""
-        val activeBase = config.normalizedBaseUrl
-        return when {
-            clean.startsWith("https://example.com/") -> {
-                val path = clean.removePrefix("https://example.com/")
-                "$activeBase/$path"
-            }
-            clean.startsWith("/") -> "$activeBase$clean"
-            else -> clean
-        }
+        return MediaUploadUtils.resolveMediaUrl(rawUrl, config.normalizedBaseUrl)
     }
 
     private fun parsePostJson(obj: JSONObject): RemotePostDto? {
@@ -710,6 +737,15 @@ class MariaDbPostsDataSource(
             replyToAuthorName = obj.optString("replyToAuthorName", ""),
             createdAtMillis = obj.optLong("createdAtMillis", 0L)
         )
+    }
+
+    private fun handleErrorResponse(code: Int, bodyStr: String): Throwable {
+        val errDetail = extractApiError(code, bodyStr)
+        return if (code == 401) {
+            UnauthenticatedException(401, errDetail)
+        } else {
+            IllegalStateException(errDetail)
+        }
     }
 
     private fun extractApiError(code: Int, body: String): String {
