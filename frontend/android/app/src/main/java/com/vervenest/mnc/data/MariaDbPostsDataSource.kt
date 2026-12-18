@@ -46,7 +46,7 @@ data class MariaDbApiConfig(
         fun fromBuildConfig(): MariaDbApiConfig {
             return MariaDbApiConfig(
                 baseUrl = BuildConfig.MARIADB_API_BASE_URL,
-                apiKey = BuildConfig.MARIADB_API_KEY
+                apiKey = ""
             )
         }
 
@@ -96,7 +96,10 @@ class MariaDbPostsDataSource(
     }
 
     override val hasAdminToken: Boolean
-        get() = config.hasApiKey || com.vervenest.mnc.ui.components.isTestEnvironment
+        get() {
+            val token = config.apiKey.trim().ifBlank { BuildConfig.MARIADB_API_KEY.trim() }
+            return MariaDbApiConfig.isConfiguredValue(token) || com.vervenest.mnc.ui.components.isTestEnvironment
+        }
 
     /**
      * REST backends do not push snapshots over gRPC; live updates are handled by the ViewModel's
@@ -150,8 +153,7 @@ class MariaDbPostsDataSource(
         if (!config.isValid) {
             return@withContext Result.failure(IllegalStateException("Database API URL is not configured."))
         }
-        val token = config.apiKey.trim().ifBlank { BuildConfig.MARIADB_API_KEY.trim() }
-        if (token.isBlank() || token.endsWith("_PLACEHOLDER", ignoreCase = true)) {
+        if (!config.hasApiKey && !com.vervenest.mnc.ui.components.isTestEnvironment) {
             return@withContext Result.failure(
                 UnauthenticatedException(401, "HTTP 401: Admin authentication token is required before publishing.")
             )

@@ -80,6 +80,7 @@ data class MediaPersistResult(
     val sha256: String = "",
     val sizeBytes: Long = 0L,
     val mimeType: String = "",
+    val durationFormatted: String = "",
     val isValid: Boolean = false,
     val errorMessage: String? = null
 )
@@ -191,7 +192,7 @@ suspend fun persistMediaToAppStorage(
 
         val digest = MessageDigest.getInstance("SHA-256")
         var totalBytes = 0L
-        val buffer = ByteArray(8192)
+        val buffer = ByteArray(65536)
 
         inputStream.use { input ->
             FileOutputStream(tempFile).use { output ->
@@ -215,25 +216,34 @@ suspend fun persistMediaToAppStorage(
             )
         }
 
+        var durationFormatted = ""
         if (prefix == "video") {
             if (totalBytes > MAX_VIDEO_BYTES) {
                 tempFile.delete()
+                val mb = MAX_VIDEO_BYTES / (1024 * 1024)
                 return@withContext MediaPersistResult(
                     uriString = "",
                     mimeType = mime,
                     isValid = false,
-                    errorMessage = "Video must be under 60 sec and 30 MB"
+                    errorMessage = "Video file size exceeds $mb MB limit."
                 )
             }
             val durationMs = MediaUploadUtils.extractVideoDurationMs(context, Uri.fromFile(tempFile))
             if (durationMs > MAX_VIDEO_DURATION_MS) {
                 tempFile.delete()
+                val mins = MAX_VIDEO_DURATION_MS / 60_000L
                 return@withContext MediaPersistResult(
                     uriString = "",
                     mimeType = mime,
                     isValid = false,
-                    errorMessage = "Video must be under 60 sec and 30 MB"
+                    errorMessage = "Video duration exceeds $mins minutes limit."
                 )
+            }
+            if (durationMs > 0L) {
+                val totalSec = (durationMs / 1000L).toInt()
+                val min = totalSec / 60
+                val sec = totalSec % 60
+                durationFormatted = String.format(Locale.US, "%02d:%02d", min, sec)
             }
         }
 
@@ -254,6 +264,7 @@ suspend fun persistMediaToAppStorage(
             sha256 = shaHex,
             sizeBytes = totalBytes,
             mimeType = mime,
+            durationFormatted = durationFormatted,
             isValid = true
         )
     } catch (e: Exception) {

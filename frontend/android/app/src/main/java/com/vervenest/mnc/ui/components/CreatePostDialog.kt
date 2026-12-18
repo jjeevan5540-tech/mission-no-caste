@@ -194,7 +194,7 @@ fun CreatePostDialog(
                     videoUrl = result.uriString
                     videoFileName = pickedName
                     videoSizeLabel = formatFileSize(result.sizeBytes)
-                    videoDuration = extractVideoDurationFormatted(context, result.uriString)
+                    videoDuration = result.durationFormatted.ifBlank { extractVideoDurationFormatted(context, result.uriString) }
                     videoError = null
                 } else {
                     videoUrl = ""
@@ -570,8 +570,12 @@ fun CreatePostDialog(
                                     videoFileName = name
                                     videoSizeLabel = formatFileSize(result.sizeBytes)
                                     videoError = null
-                                    scope.launch {
-                                        videoDuration = extractVideoDurationFormatted(context, uriStr)
+                                    if (result.durationFormatted.isNotBlank()) {
+                                        videoDuration = result.durationFormatted
+                                    } else {
+                                        scope.launch {
+                                            videoDuration = extractVideoDurationFormatted(context, uriStr)
+                                        }
                                     }
                                 },
                                 onClearVideo = {

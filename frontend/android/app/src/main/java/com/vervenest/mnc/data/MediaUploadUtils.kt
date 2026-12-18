@@ -65,48 +65,57 @@ object MediaUploadUtils {
         maxBytes: Long = 4_500_000L,
         maxDimensionPx: Int = 1920
     ): ByteArray {
-        val inputStream: InputStream = context.contentResolver.openInputStream(imageUri)
-            ?: throw IllegalArgumentException("Cannot open image stream from URI: $imageUri")
+        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(imageUri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOptions)
+        } ?: throw IllegalArgumentException("Cannot open image stream from URI: $imageUri")
 
-        val bytes = inputStream.use { it.readBytes() }
-        if (bytes.size <= maxBytes) {
-            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
-            val w = boundsOptions.outWidth
-            val h = boundsOptions.outHeight
-            if (w <= maxDimensionPx && h <= maxDimensionPx && boundsOptions.outMimeType == "image/jpeg") {
-                return bytes
-            }
+        val origW = boundsOptions.outWidth
+        val origH = boundsOptions.outHeight
+        if (origW <= 0 || origH <= 0) {
+            throw IllegalArgumentException("Invalid image dimensions.")
         }
-
-        val decodeOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-        val origW = decodeOptions.outWidth
-        val origH = decodeOptions.outHeight
 
         var sampleSize = 1
         while ((origW / sampleSize) > maxDimensionPx || (origH / sampleSize) > maxDimensionPx) {
             sampleSize *= 2
         }
 
-        val scaledOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decodedBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, scaledOptions)
-            ?: throw IllegalStateException("Failed to decode image bitmap")
-
-        var quality = 88
-        val stream = ByteArrayOutputStream()
-        decodedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
-        var resultBytes = stream.toByteArray()
-
-        while (resultBytes.size > maxBytes && quality > 30) {
-            quality -= 10
-            stream.reset()
-            decodedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
-            resultBytes = stream.toByteArray()
+        val scaledOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
 
-        decodedBitmap.recycle()
-        return resultBytes
+        val decodedBitmap = try {
+            context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, scaledOptions)
+            }
+        } catch (e: OutOfMemoryError) {
+            System.gc()
+            val emergencyOptions = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize * 2
+            }
+            context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, emergencyOptions)
+            }
+        } ?: throw IllegalStateException("Failed to decode image bitmap")
+
+        try {
+            var quality = 88
+            val stream = ByteArrayOutputStream()
+            decodedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+            var resultBytes = stream.toByteArray()
+
+            while (resultBytes.size > maxBytes && quality > 30) {
+                quality -= 10
+                stream.reset()
+                decodedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+                resultBytes = stream.toByteArray()
+            }
+            return resultBytes
+        } finally {
+            decodedBitmap.recycle()
+        }
     }
 
     fun validateVideoLimits(
@@ -167,14 +176,20 @@ object MediaUploadUtils {
         override fun writeTo(sink: BufferedSink) {
             val total = contentLength()
             var uploaded = 0L
-            val buffer = ByteArray(8192)
+            val buffer = ByteArray(65536)
+            var lastReportedMs = 0L
             file.inputStream().use { inputStream ->
                 var read: Int
                 while (inputStream.read(buffer).also { read = it } != -1) {
-                    sink.buffer.write(buffer, 0, read)
+                    sink.write(buffer, 0, read)
                     uploaded += read
-                    onProgress(uploaded, total)
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportedMs >= 100L || uploaded == total) {
+                        lastReportedMs = now
+                        onProgress(uploaded, total)
+                    }
                 }
+                sink.flush()
             }
         }
     }

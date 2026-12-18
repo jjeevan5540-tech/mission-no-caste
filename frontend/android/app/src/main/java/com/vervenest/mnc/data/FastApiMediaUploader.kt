@@ -78,12 +78,7 @@ class FastApiMediaUploader(
             return@withContext Result.success(trimmed)
         }
 
-        val effectiveToken = apiConfig.apiKey.trim().ifBlank {
-            com.vervenest.mnc.BuildConfig.MARIADB_API_KEY.trim()
-        }
-        val hasToken = effectiveToken.isNotBlank() && !effectiveToken.endsWith("_PLACEHOLDER", ignoreCase = true)
-
-        if (!hasToken) {
+        if (!apiConfig.hasApiKey && !com.vervenest.mnc.ui.components.isTestEnvironment) {
             return@withContext Result.failure(UnauthenticatedException(401, "HTTP 401: Admin authentication token is required before uploading media."))
         }
 
@@ -98,7 +93,7 @@ class FastApiMediaUploader(
             }
 
             tempFile = if (filePrefix == "video") {
-                copyUriToTempVideo(context, sourceUri)
+                getMediaFileFromUri(context, sourceUri)
             } else {
                 val compressedBytes = MediaUploadUtils.compressImageToJpeg(context, sourceUri)
                 val tempImageFile = File(context.cacheDir, "upload_image_${UUID.randomUUID()}.jpg")
@@ -112,7 +107,16 @@ class FastApiMediaUploader(
             }
 
             val uploadUrl = "$baseUrl$endpointPath"
-            val uploadFileName = "${filePrefix}_${UUID.randomUUID()}.$defaultExt"
+            val pathExt = sourceUri.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+            val ext = when {
+                mimeType.contains("webm") || pathExt == "webm" -> "webm"
+                mimeType.contains("quicktime") || pathExt == "mov" -> "mov"
+                mimeType.contains("mkv") || pathExt == "mkv" -> "mkv"
+                mimeType.contains("3gp") || pathExt == "3gp" -> "3gp"
+                mimeType.contains("avi") || pathExt == "avi" -> "avi"
+                else -> defaultExt
+            }
+            val uploadFileName = "${filePrefix}_${UUID.randomUUID()}.$ext"
 
             val minProgress = 0.05f
             onProgress(minProgress)
@@ -136,8 +140,11 @@ class FastApiMediaUploader(
                 .url(uploadUrl)
                 .header("Accept", "application/json")
 
-            if (hasToken) {
-                requestBuilder.header("Authorization", "Bearer $effectiveToken")
+            val token = apiConfig.apiKey.trim().ifBlank {
+                com.vervenest.mnc.BuildConfig.MARIADB_API_KEY.trim()
+            }
+            if (token.isNotBlank() && !token.endsWith("_PLACEHOLDER", ignoreCase = true)) {
+                requestBuilder.header("Authorization", "Bearer $token")
             }
 
             requestBuilder.post(multipartBuilder.build())
@@ -168,9 +175,11 @@ class FastApiMediaUploader(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "FastAPI upload failed", e)
             val friendlyMsg = when (e) {
+                is OutOfMemoryError ->
+                    "Out of memory while preparing media file. Please try a smaller file."
                 is java.net.UnknownHostException, is java.net.ConnectException ->
                     "Unable to connect to server (${apiConfig.normalizedBaseUrl}). Please check your internet connection."
                 is java.net.SocketTimeoutException ->
@@ -180,7 +189,9 @@ class FastApiMediaUploader(
             Result.failure(IllegalStateException(friendlyMsg, e))
         } finally {
             try {
-                tempFile?.delete()
+                if (tempFile != null && tempFile.canonicalPath.startsWith(context.cacheDir.canonicalPath)) {
+                    tempFile.delete()
+                }
             } catch (_: Exception) {}
         }
     }
@@ -223,13 +234,19 @@ class FastApiMediaUploader(
         }
     }
 
-    private fun copyUriToTempVideo(context: Context, uri: android.net.Uri): File {
-        val tempOutput = File(context.cacheDir, "upload_video_${UUID.randomUUID()}.mp4")
-        val inputStream = when (uri.scheme) {
-            "file" -> uri.path?.let { File(it).inputStream() }
-            null -> File(uri.toString()).inputStream()
-            else -> context.contentResolver.openInputStream(uri)
+    private fun getMediaFileFromUri(context: Context, uri: android.net.Uri): File {
+        if (uri.scheme == "file" || uri.scheme == null) {
+            val path = uri.path ?: uri.toString().removePrefix("file://")
+            val f = File(path)
+            if (f.exists() && f.length() > 0L) return f
         }
+        val tempOutput = File(context.cacheDir, "upload_video_${UUID.randomUUID()}.mp4")
+        val inputStream = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (_: Exception) {
+            null
+        } ?: (uri.path?.let { try { File(it).inputStream() } catch (_: Exception) { null } })
+
         inputStream?.use { input ->
             FileOutputStream(tempOutput).use { output -> input.copyTo(output) }
         }
@@ -241,9 +258,9 @@ class FastApiMediaUploader(
 
         private fun defaultHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(120, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
+                .connectTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(600, TimeUnit.SECONDS)
+                .readTimeout(600, TimeUnit.SECONDS)
                 .connectionSpecs(listOf(okhttp3.ConnectionSpec.MODERN_TLS, okhttp3.ConnectionSpec.CLEARTEXT))
                 .build()
         }
